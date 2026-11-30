@@ -6,7 +6,7 @@ import csv, glob, os, sys, datetime, subprocess, threading, queue
 from radius_core import Archive, mhz_to_hz, compare_archives
 
 class App:
-    def __init__(self,root):
+    def __init__(self, root, *, archive_only=False):
         self.root=root; self.archive=None; self.path=None; self.band=tk.StringVar(value=''); self.status=tk.StringVar(value='Open an original RSS archive or training file to begin.'); self.confirm=tk.BooleanVar(value=False); self.busy=False; self.events=queue.Queue(); self.read_window=None
         root.title('Radius 1225 Studio — experimental 0.4'); root.geometry('1100x660'); root.minsize(760,500)
         frame=ttk.Frame(root,padding=16); frame.pack(fill='both',expand=True)
@@ -15,6 +15,8 @@ class App:
         bar=ttk.Frame(frame); bar.pack(fill='x',pady=4)
         self.buttons={}
         for name,cmd in [('Read radio',self.start_read),('Write accessories',self.start_write),('Open archive',self.open),('Export test copy',self.save),('Export CSV',self.export_csv),('Byte differences',self.show_diff),('Compare archive',self.compare),('USB ports',self.ports)]:
+            if archive_only and name in ('Read radio', 'Write accessories'):
+                continue
             btn=ttk.Button(bar,text=name,command=cmd); btn.pack(side='left',padx=(0,5)); self.buttons[name]=btn
         prof=ttk.Frame(frame); prof.pack(fill='x',pady=7)
         ttk.Label(prof,text='Radio band:').pack(side='left'); combo=ttk.Combobox(prof,textvariable=self.band,values=('VHF','UHF'),state='readonly',width=9); combo.pack(side='left',padx=6); combo.bind('<<ComboboxSelected>>',self.change_band)

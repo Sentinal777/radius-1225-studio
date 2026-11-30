@@ -1,0 +1,308 @@
+# SPDX-License-Identifier: GPL-3.0-only
+from contextlib import contextmanager
+import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from channel_csv import export_channels, import_channels
+from m1225 import HEADER, MODEL, MobileCodeplug, decode_frequency, encode_frequency
+import native_read
+import native_write
+from programming import prepare_write, program, validated_changes
+from radius_core import Archive, OFF, crypt_archive, header_crc
+
+
+def fixture():
+    """Synthetic serial and settings. Divider vectors come from controlled RSS edits."""
+    count = 19
+    raw = bytearray(b'\xff' * 700)
+    raw[:58] = bytes(58)
+    raw[:10] = b'TESTCODE01'
+    raw[10:16] = HEADER
+    raw[18] = header_crc(raw)
+    raw[58:OFF] = bytes(OFF - 58)
+    raw[0x46], raw[0x52], raw[0x56] = 8, 1, 0x80
+    raw[0x6b] = -sum(raw[58:0x6b]) & 255
+    raw[OFF:OFF + 3] = bytes((0x2f, count, 0))
+    for index in range(count):
+        start = OFF + 3 + 15 * index
+        raw[start:start + 15] = bytes.fromhex('40 82 11 d5 89 21 ee 00 00 00 00 80 00 00 00')
+        raw[start] += index
+    alias = OFF + 3 + 15 * count
+    raw[alias:alias + 3] = bytes((0x5e, count, 0))
+    for index in range(count):
+        start = alias + 3 + 8 * index
+        raw[start:start + 8] = f'TEST {index + 1:02d} '.encode('ascii')
+    talk = alias + 3 + 8 * count
+    for index in range(count):
+        start = talk + 3 * index
+        raw[start:start + 3] = bytes.fromhex('89 21 ee')
+    talk_crc = talk + 3 * count
+    raw[talk_crc] = -sum(raw[talk:talk_crc]) & 255
+    raw[alias + 2] = -sum(raw[alias:talk]) & 255
+    raw[OFF + 2] = -sum(raw[OFF:alias]) & 255
+    raw[0x26b:0x280] = b'(C) MOTOROLA INC 1997'
+    raw[0x286:0x292] = MODEL.encode()
+    raw[16] = 0x29
+    raw[18] = header_crc(raw)
+    crypt_archive(raw, encrypt=True)
+    return bytes(raw)
+
+
+class SimulatedPort:
+    """Echo and respond at byte level using an expected transaction script."""
+
+    def __init__(self, transactions):
+        self.transactions = iter(transactions)
+        self.pending = b''
+        self.reply = b''
+        self.body = b''
+        self.sent = []
+        self.baudrate = 1200
+
+    def reset_input_buffer(self):
+        self.reply = b''
+
+    def write(self, byte):
+        if not self.pending:
+            self.body, response, self.expected_rate = next(self.transactions)
+            self.pending = native_read.packet(self.body)
+            self.response = response
+        if self.pending[:1] != byte or self.expected_rate != self.baudrate:
+            raise AssertionError('Unexpected command or baud rate.')
+        self.reply += byte
+        self.pending = self.pending[1:]
+        if not self.pending:
+            self.sent.append(self.body)
+            if self.response is not None:
+                self.reply += b'\x1c' + native_read.encode(
+                    self.response + bytes((-sum(self.response) & 255,)))
+        return 1
+
+    def flush(self):
+        pass
+
+    def read(self, length):
+        chunk, self.reply = self.reply[:length], self.reply[length:]
+        if not chunk:
+            raise TimeoutError('Missing simulated radio response.')
+        return chunk
+
+
+def read_transaction(address, content, baud):
+    size = len(content)
+    req = native_read.read_request(address, size)
+    return req, bytes((0, 0x38, size + 1, address >> 8, address & 255, 0)) + content, baud
+
+
+def preparation_commands(before):
+    base = native_write.BASE
+    return [
+        read_transaction(base, before[:10], 1200),
+        read_transaction(base + 11, before[11:12], 1200),
+        read_transaction(base + 12, before[12:13], 1200),
+        read_transaction(base + 13, before[13:14], 1200),
+        read_transaction(0x103f, b'\xcb', 1200),
+        (native_read.START, native_read.ACK, 1200),
+        read_transaction(base + 12, before[12:13], 1200),
+        read_transaction(0x103f, b'\xcb', 1200),
+        (native_read.SPEED, native_read.ACK, 1200),
+    ]
+
+
+class CodecTests(unittest.TestCase):
+    def setUp(self):
+        self.document = MobileCodeplug(Archive.load(fixture()))
+
+    def test_roundtrip_archive(self):
+        self.assertEqual(self.document.export(), fixture())
+        self.document.set_channel(1, alias='UPDATED', rx_hz=155_025_000, tx_hz=None)
+        parsed = MobileCodeplug(Archive.load(self.document.export()))
+        self.assertEqual(parsed.channel(1), self.document.channel(1))
+        self.assertEqual(parsed.archive.raw[640:], fixture()[640:])
+        self.assertNotEqual(parsed.archive.raw[10:640], parsed.data[10:640])
+        self.assertEqual(parsed.channel(2), self.document.channel(2))
+
+    def test_real_divider_vectors(self):
+        for hz, receive, talk in (
+            (150_000_000, '82 11 d5', '89 21 ee'),
+            (150_025_000, '82 19 d5', '89 29 ee'),
+            (155_000_000, '80 71 75', '8a 21 ae'),
+            (155_025_000, '80 79 75', '8a 29 ae'),
+            (160_000_000, '01 11 b6', '88 81 cd'),
+            (160_025_000, '81 79 35', '88 89 cd'),
+            (158_150_000, '81 c1 55', '88 d1 ed'),
+            (158_162_500, '81 c5 55', '88 d5 ed'),
+            (158_175_000, '81 c9 55', '88 d9 ed'),
+        ):
+            with self.subTest(frequency=hz):
+                self.assertEqual(encode_frequency(hz, receive=True), bytes.fromhex(receive))
+                self.assertEqual(encode_frequency(hz), bytes.fromhex(talk))
+                self.assertEqual(decode_frequency(bytes.fromhex(receive), receive=True), hz)
+                self.assertEqual(decode_frequency(bytes.fromhex(talk)), hz)
+
+    def test_band_step_alias_and_atomic_change(self):
+        original = self.document.export()
+        for update in ({'rx_hz': 96_900_000}, {'rx_hz': 149_995_000}, {'tx_hz': 174_005_000},
+                       {'rx_hz': 150_000_001}, {'alias': 'TOO LONG!'}, {'alias': 'Н'}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                self.document.set_channel(1, **update)
+        self.assertEqual(self.document.export(), original)
+
+    def test_all_integer_grid_values(self):
+        for hz in range(150_000_000, 174_000_001, 1250):
+            if not any(hz % step == 0 for step in (6250, 5000, 3750, 2500)):
+                continue
+            for receive in (False, True):
+                self.assertEqual(decode_frequency(encode_frequency(hz, receive=receive),
+                                                  receive=receive), hz)
+
+    def test_checksum_and_talkaround_validation(self):
+        for position in (0x20, 0x46, self.document.alias_start, self.document.talk_start):
+            bad = bytearray(self.document.data[:640])
+            bad[position] ^= 1
+            with self.subTest(position=position), self.assertRaises(ValueError):
+                MobileCodeplug(Archive.load(bad))
+
+    def test_csv_atomic_import(self):
+        csv = io.StringIO()
+        export_channels(self.document.rows(), csv)
+        self.assertEqual(import_channels(self.document, io.StringIO(csv.getvalue())), 19)
+        self.assertEqual(self.document.export(), fixture())
+        with self.assertRaises(ValueError):
+            import_channels(self.document, io.StringIO(
+                'Location,Name,Frequency,Duplex,Offset\n1,NEW,150.025,off,0\n2,NO,96.9,,0\n'))
+        self.assertEqual(self.document.export(), fixture())
+        count = import_channels(self.document, io.StringIO(
+            'Location,Name,Frequency,Duplex,Offset\n1,NEW,150.025,+,0.025\n2,LISTEN,155.025,off,0\n'))
+        self.assertEqual(count, 2)
+        self.assertEqual(self.document.channel(1).tx_hz, 150_050_000)
+        self.assertIsNone(self.document.channel(2).tx_hz)
+
+    def test_tones_and_csv_preserve_independent_polarity(self):
+        self.document.set_channel(1, rx_tone='156.7', tx_tone='D023I')
+        record = self.document.archive.raw_record(1)
+        self.assertEqual(record[7:11], bytes.fromhex('0c 62 00 13'))
+        self.assertEqual(record[12], 0x17)
+        self.document.set_channel(2, rx_tone='D162N', tx_tone='167.9')
+        record = self.document.archive.raw_record(2)
+        self.assertEqual(record[7:11], bytes.fromhex('00 72 03 da'))
+        self.assertEqual(record[12], 0x29)
+        csv = io.StringIO()
+        export_channels(self.document.rows(), csv)
+        target = MobileCodeplug(Archive.load(fixture()))
+        import_channels(target, io.StringIO(csv.getvalue()))
+        self.assertEqual(target.export(), self.document.export())
+
+    def test_analog_filter_flag_survives_tx_frequency_changes(self):
+        self.document.set_channel(1, rx_tone='179.9')
+        self.assertEqual(self.document.archive.raw_record(1)[11], 0x88)
+        self.document.set_channel(1, tx_hz=160_000_000)
+        self.assertEqual(self.document.archive.raw_record(1)[11], 0x8b)
+        self.document.set_channel(1, rx_tone='None')
+        self.assertEqual(self.document.archive.raw_record(1)[11], 0x83)
+
+    def test_unsupported_layout_and_preserved_fields(self):
+        original = bytes(self.document.data[:640])
+        altered = bytearray(original)
+        altered[0x13] ^= 1
+        altered[0x14] = (altered[0x14] - 1) & 255
+        with self.assertRaisesRegex(ValueError, 'outside verified'):
+            validated_changes(original, altered, allow_accessories=True)
+        alternate = bytearray(original)
+        alternate[10] ^= 1
+        alternate[18] = header_crc(alternate)
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            MobileCodeplug(Archive.load(alternate))
+
+
+class ProgrammingTests(unittest.TestCase):
+    def setUp(self):
+        self.document = MobileCodeplug(Archive.load(fixture()))
+        self.before = bytes(self.document.data[:640])
+        self.document.set_channel(1, alias='CHECK', rx_hz=155_025_000, tx_hz=None)
+        self.target = bytes(self.document.data[:640])
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+
+    def simulated_plan(self):
+        return prepare_write('SIM', self.before, self.target, self.before, self.path)
+
+    def actions(self, responses):
+        return patch.multiple('programming.native_write',
+                              choose_port=lambda device: device, open_port=self.open_port), patch(
+                                  'programming.native_read.read_radio', side_effect=responses)
+
+    @contextmanager
+    def open_port(self, device):
+        yield getattr(self, 'port', object())
+
+    def test_backup_and_approval_precede_write_then_independent_readback(self):
+        writes, reads = self.actions([self.before, self.target])
+        with writes, reads as reader, patch('programming.native_write.send_write_session') as send:
+            plan = self.simulated_plan()
+            self.assertEqual(plan.backup.read_bytes(), self.before)
+            calls = []
+            def accept(phase, reviewed):
+                self.assertEqual(reviewed, plan)
+                self.assertEqual(send.call_count, len(calls))
+                calls.append(phase)
+                return True
+            self.assertTrue(program(plan, self.path, accept))
+            self.assertEqual(calls, ['write', 'verify'])
+            self.assertEqual(reader.call_count, 2)
+            commands = send.call_args.args[2]
+            self.assertEqual(len(commands), 37)
+            self.assertEqual(b''.join(command[6:] for command in commands), self.target[58:])
+            self.assertEqual(next(self.path.glob('*post-write*')).read_bytes(), self.target)
+
+    def test_decline_and_failed_readback(self):
+        writes, reads = self.actions([self.before, self.before])
+        with writes, reads, patch('programming.native_write.send_write_session') as send:
+            plan = self.simulated_plan()
+            self.assertFalse(program(plan, self.path, lambda phase, plan: False))
+            send.assert_not_called()
+            with self.assertRaisesRegex(ValueError, 'readback differs'):
+                program(plan, self.path, lambda phase, plan: True)
+            send.assert_called_once()
+
+    def test_byte_replay_and_abort_after_missing_ack(self):
+        commands = list(native_write.block_requests(self.target))
+        transactions = preparation_commands(self.before)
+        transactions.extend((command, native_read.ACK, 9600) for command in commands)
+        transactions.append((native_read.END, native_read.ACK, 9600))
+        with patch('time.sleep'):
+            self.port = SimulatedPort(transactions)
+            native_write.send_write_session(self.port, self.before, commands)
+            self.assertEqual(len(self.port.sent), 47)
+            self.assertEqual(self.port.sent[-1], native_read.END)
+
+            first_bad = preparation_commands(self.before) + [(commands[0], None, 9600)]
+            self.port = SimulatedPort(first_bad)
+            with self.assertRaises(TimeoutError):
+                native_write.send_write_session(self.port, self.before, commands)
+            self.assertEqual(self.port.sent[-1], commands[0])
+            self.assertEqual(len(self.port.sent), 10)
+
+    def test_simulated_read(self):
+        base = native_write.BASE
+        transactions = [
+            (native_read.START, native_read.ACK, 1200),
+            read_transaction(base + 12, self.before[12:13], 1200),
+            read_transaction(0x103f, b'\xcb', 1200),
+            (native_read.SPEED, native_read.ACK, 1200),
+        ]
+        for offset in range(0, 640, 48):
+            transactions.append(read_transaction(base + offset, self.before[offset:offset + 48], 9600))
+        transactions.append((native_read.END, native_read.ACK, 9600))
+        self.port = SimulatedPort(transactions)
+        with patch('time.sleep'):
+            self.assertEqual(native_read.read_radio(self.port), self.before)
+        self.assertEqual(self.port.sent[-1], native_read.END)
+
+
+if __name__ == '__main__':
+    unittest.main()

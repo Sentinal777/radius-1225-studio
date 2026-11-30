@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Experimental accessory-only M1225 programmer. Native write NOT hardware-tested.
+"""Native M1225 accessory programmer for the observed VHF layout.
 Derived from an observed successful RSS v4.0 write and independent native readback.
 Requires the original RSS archive for the tested VHF model; no arbitrary writes.
 """
@@ -13,6 +13,7 @@ import sys
 import time
 from radius_core import Archive
 import native_read as nr
+from diagnostics import report
 
 MODEL = 'M43DGC90J2AA'
 ALLOWED = frozenset((0x46, 0x52, 0x56, 0x6b))
@@ -62,6 +63,10 @@ def make_target(before, reference, cos, audio):
 def write_requests(before, target):
     check_reference(before, target)
     if before == target: raise ValueError('No changes; no programming needed.')
+    yield from block_requests(target)
+
+
+def block_requests(target):
     for off in range(58,640,16):
         payload = target[off:min(off+16,640)]
         addr = BASE+off
@@ -87,7 +92,10 @@ def open_port(device):
 
 
 def write_radio(port, before, target):
-    requests = list(write_requests(before,target))
+    send_write_session(port, before, list(write_requests(before, target)))
+
+
+def send_write_session(port, before, requests):
     # RSS write trace: five preliminary reads, start, two diagnostics,
     # speed change, 37 contiguous block writes, close. No retries.
     nr.lines_off(port); time.sleep(0.02); port.reset_input_buffer(); nr.lines_on(port)
@@ -98,7 +106,7 @@ def write_radio(port, before, target):
             raise ValueError(f'Radio identity/diagnostic mismatch at {addr:04x}; stopping.')
     preliminary=[(BASE,10,before[:10]),(BASE+11,1,before[11:12]),
                  (BASE+12,1,before[12:13]),(BASE+13,1,before[13:14]),(0x103f,1,b'\xcb')]
-    print('Write preflight: verify radio serial and observed diagnostics.',flush=True)
+    report('Write preflight: verify radio serial and observed diagnostics.')
     for i,(addr,n,expected) in enumerate(preliminary):
         if i: nr.next_session(port)
         read_check(addr,n,expected)
@@ -109,20 +117,21 @@ def write_radio(port, before, target):
     nr.next_session(port); nr.expect_ack(port,nr.SPEED); time.sleep(0.18)
     nr.next_session(port); port.baudrate=9600
     for i,body in enumerate(requests,1):
-        print(f'Programming observed RSS block {i}/{len(requests)}',flush=True)
+        report(f'Programming observed RSS block {i}/{len(requests)}')
         nr.expect_ack(port,body)
         time.sleep(0.035)
     nr.next_session(port); nr.lines_off(port); time.sleep(0.02); nr.lines_on(port)
     nr.expect_ack(port,nr.END)
-    print('All write acknowledgments received; readback still required.',flush=True)
+    report('All write acknowledgments received; readback still required.')
 
 
 def save_unique(directory,label,data):
     stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     p=directory/f'M1225-{label}-{stamp}.bin'
-    with p.open('xb') as f:
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
+    with os.fdopen(fd, 'wb') as f:
         f.write(data); f.flush(); os.fsync(f.fileno())
-    print(f'Saved {label}: {p}',flush=True)
+    report(f'Saved {label}: {p}')
     return p
 
 

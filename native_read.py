@@ -11,6 +11,8 @@ from pathlib import Path
 import sys
 import time
 
+from diagnostics import report
+
 
 def encode(data):
     return bytes(n for x in data for n in (48+(x>>4), 48+(x&15)))
@@ -51,7 +53,7 @@ def read_exact(port,n):
 def transact(port,body,expected_len):
     wire=packet(body)
     delay=0.045 if port.baudrate==1200 else 0.012
-    print(f'TX {wire.hex(" ")}',flush=True)
+    report(f'TX {wire.hex(" ")}', wire=True)
     for v in wire:
         start=time.monotonic()
         port.write(bytes([v])); port.flush()
@@ -64,7 +66,7 @@ def transact(port,body,expected_len):
     reply=decode(read_exact(port,2*expected_len))
     if sum(reply)&255:
         raise ValueError('Radio response checksum failed')
-    print(f'RX verified ({len(reply)} decoded bytes)',flush=True)
+    report(f'RX verified ({len(reply)} decoded bytes)', wire=True)
     return reply[:-1]
 
 
@@ -106,11 +108,11 @@ def read_radio(port,probe=False):
     port.reset_input_buffer()
     lines_on(port)
     port.baudrate=1200
-    print('Stage 1: initial session handshake',flush=True)
+    report('Stage 1: initial session handshake')
     expect_ack(port,START)
     time.sleep(0.18)
     next_session(port)
-    print('Stage 2: short diagnostic reads',flush=True)
+    report('Stage 2: short diagnostic reads')
     read_block(port,0x2d8c,1)
     time.sleep(0.19)
     read_block(port,0x103f,1)
@@ -119,12 +121,12 @@ def read_radio(port,probe=False):
         print('Probe passed. No codeplug downloaded. Power-cycle radio after closing cable.',flush=True)
         return None
     next_session(port)
-    print('Stage 3: captured session speed setup',flush=True)
+    report('Stage 3: captured session speed setup')
     expect_ack(port,SPEED)
     time.sleep(0.16)
     next_session(port)
     port.baudrate=9600
-    print('Stage 4: download the fixed 640-byte codeplug area',flush=True)
+    report('Stage 4: download the fixed 640-byte codeplug area')
     result=bytearray()
     for offset in range(0,640,48):
         n=min(48,640-offset)
@@ -140,7 +142,7 @@ def read_radio(port,probe=False):
     lines_off(port)
     time.sleep(0.02)
     lines_on(port)
-    print('Stage 5: finish captured programming session',flush=True)
+    report('Stage 5: finish captured programming session')
     expect_ack(port,END)
     return bytes(result)
 

@@ -18,6 +18,19 @@ def channel_crc(b, stride=16):
     n=b[OFF+1]
     return (-(b[OFF]+n+sum(b[OFF+3:OFF+3+stride*n]))) & 255
 
+def crypt_archive(data, *, encrypt):
+    salt = 1
+    key = (data[16] - data[9] + data[8]) & 255
+    for i in range(10, SIZE):
+        plain = data[i]
+        if i != 16:
+            data[i] ^= key
+            if not encrypt:
+                plain = data[i]
+        salt = (salt * 0x343fd + 0x269ec3) & 0xffffffff
+        key = ((salt >> 16 & 0x7fff) + plain + key) & 255
+
+
 def identify(b):
     """The supplied RSS 4.0 training archives have a plaintext trailer at 0x280."""
     model=bytes(b[0x286:0x292]).decode('ascii',errors='replace')
@@ -62,11 +75,7 @@ class Archive:
         if len(raw)<SIZE: raise ValueError('File is shorter than the known 640-byte archive block.')
         b=bytearray(raw); encrypted=b[16]!=0
         if encrypted:
-            salt=1; key=(b[16]-b[9]+b[8])&255
-            for i in range(10,SIZE):
-                if i!=16: b[i]^=key
-                salt=(salt*0x343fd+0x269ec3)&0xffffffff
-                key=((salt>>16&0x7fff)+b[i]+key)&255
+            crypt_archive(b, encrypt=False)
         if b[18]!=header_crc(b): raise ValueError('Header checksum mismatch; unsupported or damaged archive.')
         n=b[OFF+1]
         native=len(raw)==SIZE and not encrypted and bytes(b[0x26b:0x280])==b'(C) MOTOROLA INC 1997'
@@ -117,6 +126,15 @@ class Archive:
         b[OFF+2]=channel_crc(b,self.stride)
     def changes(self): return [(i,x,y) for i,(x,y) in enumerate(zip(self.baseline,self.data)) if x!=y]
     def revert(self): self.data[:]=self.baseline
+    def serialize(self):
+        """Preserve archive encryption and every trailer byte on save."""
+        output = bytearray(self.data)
+        if self.encrypted:
+            output[16] = self.raw[16]
+            output[18] = header_crc(output)
+            crypt_archive(output, encrypt=True)
+        return bytes(output)
+
     def export(self):
         if not self.can_edit: raise ValueError('Mobile/portable test archive export is disabled.')
         Archive.load(self.data) # Verify before producing a copy.
