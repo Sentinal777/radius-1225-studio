@@ -49,6 +49,7 @@ class Studio:
     def __init__(self, root):
         self.root = root
         self.archive = self.mobile = self.path = self.save_path = None
+        self.layout_issue = ''
         self.saved = b''
         self.busy = False
         self.port = None
@@ -270,7 +271,9 @@ class Studio:
                              f'{self.mobile.count} programmed channels')
         elif self.archive:
             self.summary.set(f'{self.path.name}   ·   {self.archive.model or "Unidentified"}   ·   '
-                             'Open Codeplug diagnostics or the Classic archive workbench')
+                             'Read-only archive')
+            if self.layout_issue:
+                self.status.set(self.layout_issue)
         for combo in self.accessory_widgets:
             combo.configure(state='readonly' if self.mobile and not self.busy else 'disabled')
         self.apply_accessory.configure(state='normal' if self.mobile and not self.busy else 'disabled')
@@ -310,10 +313,14 @@ class Studio:
 
     def open_path(self, path, *, new=False):
         archive = Archive.load(path.read_bytes())
-        mobile = open_mobile(archive)
+        try:
+            mobile, issue = open_mobile(archive), ''
+        except ValueError as exc:
+            mobile, issue = None, str(exc)
         if new and mobile is None:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
+        self.layout_issue = issue
         self.save_path = None
         self.saved = b'' if new else bytes(archive.data)
         self.status.set('New editable copy created from template.' if new else 'Codeplug opened.')
@@ -410,7 +417,10 @@ class Studio:
             other = Archive.load(Path(name).read_bytes())
             diff = compare_archives(source, other)
             lines = [f'{len(diff)} bytes differ in the normalized codeplug.', '']
-            comparison = open_mobile(other)
+            try:
+                comparison = open_mobile(other)
+            except ValueError:
+                comparison = None
             if self.mobile and comparison and self.mobile.count == comparison.count:
                 for left, right in zip(self.mobile.rows(), comparison.rows()):
                     for name, label in (('alias', 'Alias'), ('rx_hz', 'RX'), ('tx_hz', 'TX'),
@@ -448,6 +458,7 @@ class Studio:
     def select_port(self):
         from serial.tools import list_ports
 
+        ports = sorted(list_ports.comports(), key=lambda item: item.device)
         window = tk.Toplevel(self.root)
         window.title('Programming cable')
         window.transient(self.root)
@@ -456,7 +467,6 @@ class Studio:
         panel.pack(fill='both', expand=True)
         ttk.Label(panel, text='Serial port').pack(anchor='w', pady=(0, 6))
         options = {'Auto detect Prolific cable': None}
-        ports = sorted(list_ports.comports(), key=lambda item: item.device)
         options.update((f'{port.device}  ·  {port.description}', port.device) for port in ports)
         current = next((label for label, port in options.items() if port == self.port), self.port or '')
         value = tk.StringVar(value=current)
@@ -594,12 +604,13 @@ class Studio:
                     if phase == 'write':
                         for change in plan.changes:
                             log_line(change)
-                        prompt = ('Review all intended changes in the session log. Power-cycle the same radio. '
-                                  'Select OK to authorize programming on this radio.')
+                        response.put(self.review_write(window, plan))
                     else:
-                        prompt = ('Power-cycle the same radio, then select OK to verify every codeplug byte.')
-                    response.put(messagebox.askokcancel('Authorize programming' if phase == 'write'
-                                                        else 'Independent readback', prompt, parent=window))
+                        response.put(messagebox.askokcancel(
+                            'Independent readback',
+                            'Power-cycle the same radio, then select OK to verify every codeplug byte.',
+                            parent=window,
+                        ))
                 else:
                     progress.stop()
                     self.busy = False
@@ -620,6 +631,46 @@ class Studio:
 
         threading.Thread(target=launch, daemon=True).start()
         window.after(80, poll)
+
+    def review_write(self, parent, plan):
+        dialog = tk.Toplevel(parent)
+        dialog.title('Review radio changes')
+        dialog.transient(parent)
+        dialog.geometry('720x440')
+        frame = ttk.Frame(dialog, padding=15)
+        frame.pack(fill='both', expand=True)
+        ttk.Label(frame, text=f'{MODEL} on {plan.device}').pack(anchor='w')
+        ttk.Label(frame, text=f'Complete backup saved to {plan.backup.name}').pack(anchor='w', pady=(4, 8))
+        text_frame = ttk.Frame(frame)
+        text_frame.pack(fill='both', expand=True)
+        changes = tk.Text(text_frame, wrap='word', padx=8, pady=8)
+        scroll = ttk.Scrollbar(text_frame, command=changes.yview)
+        changes.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        changes.pack(side='left', fill='both', expand=True)
+        changes.insert('end', '\n'.join(plan.changes))
+        changes.configure(state='disabled')
+        ttk.Label(frame, text='Power-cycle the same radio after reviewing these settings.').pack(
+            anchor='w', pady=(10, 8))
+        footer = ttk.Frame(frame)
+        footer.pack(fill='x')
+        approved = False
+
+        def authorize():
+            nonlocal approved
+            approved = True
+            dialog.destroy()
+
+        ttk.Button(footer, text='Write to radio', command=authorize).pack(side='right')
+        cancel = ttk.Button(footer, text='Cancel', command=dialog.destroy)
+        cancel.pack(side='right', padx=(0, 8))
+        dialog.bind('<Escape>', lambda event: dialog.destroy())
+        dialog.wait_visibility()
+        dialog.grab_set()
+        cancel.focus_set()
+        parent.wait_window(dialog)
+        parent.grab_set()
+        return approved
 
 
 def main():

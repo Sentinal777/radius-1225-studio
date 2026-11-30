@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Radius 1225 Studio
+Comment=Edit and program Motorola Radius M1225 codeplugs
+Exec=radius1225-studio
+Icon=radius1225-studio
+Terminal=false
+Type=Application
+Categories=Network;HamRadio;

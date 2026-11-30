@@ -1,0 +1,42 @@
+name: Build Studio packages
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk python3-serial
+      - run: python3 -m unittest -q
+      - run: ./packaging/build-deb.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ubuntu-package
+          path: dist/*.deb
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pyserial==3.5 pyinstaller==6.22.3
+      - run: python -m unittest -q
+      - run: ./packaging/build-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-portable
+          path: dist/*-windows.zip
+          if-no-files-found: error

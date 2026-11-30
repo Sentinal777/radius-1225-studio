@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Radius 1225 Studio
+
+Files: *
+Copyright: 2024 Kamil Palkowski
+           2026 Radius 1225 Studio contributors
+License: GPL-3
+
+License: GPL-3
+ This package is licensed under version 3 of the GNU General Public License.
+ On Debian systems the license is in /usr/share/common-licenses/GPL-3.
