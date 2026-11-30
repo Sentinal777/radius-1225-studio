@@ -16,7 +16,9 @@ To build the package from source, install `python3-tk` on the build machine and 
 
 ## Windows
 
-A Windows build uses the **Build Studio packages** GitHub Actions workflow or the local PowerShell recipe below on a Windows x64 machine with Python 3.12 and Tcl/Tk. Extract the resulting ZIP and run `Radius1225Studio.exe`. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
+Extract `dist/Radius1225Studio-0.5.0-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
+
+To build from source, use the **Build Studio packages** GitHub Actions workflow or the local PowerShell recipe below on a Windows x64 machine with Python 3.12 and Tcl/Tk. [PyInstaller operating mode](https://www.pyinstaller.org/en/stable/operating-mode.html)
 
 ```powershell
 python -m pip install pyserial==3.5 pyinstaller==6.22.3

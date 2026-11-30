@@ -10,11 +10,13 @@ python3 verify_rss_samples.py /path/to/RSS/Group3
 python3 verify_research.py --original /path/to/original --samples /path/to/experiments
 ```
 
-The suite covers lossless archive decryption and encryption, checksum rejection, integer synthesizer grids, captured divider vectors, tone setting and polarity, CSV round trips and rollback, byte echo and baud changes, 37-block simulated writes, missing acknowledgments, identity mismatch, pre-write backup and authorization, and failed independent readback. The archive commands validate six genuine training archives and nine controlled codeplug changes. The four staged ZIP and installer directories may differ in contents. Use the extracted Group3 directory when the installer archive does not contain the training files. Add `--native /path/to/private-backup.bin` to check a live read against the original archive.
+The suite covers lossless archive decryption and encryption, checksum rejection, integer synthesizer grids, captured divider vectors, tone setting and polarity, CSV round trips and rollback, byte echo and baud changes, 37-block simulated writes, missing acknowledgments, identity mismatch, pre-write backup and authorization, and failed independent readback. The archive commands validate six genuine training archives and nine controlled codeplug changes. Use the extracted Group3 directory when the installer archive does not contain the training files. Add `--native /path/to/private-backup.bin` to check a live read against the original archive.
 
 On November 30, 2026, the v0.4 reader physically downloaded 640 bytes from the attached VHF test radio. The new profile decoded all 19 channels. The changes relative to the original matched the expected v0.4 accessory settings. The 0.5 configuration writer's expanded set of transformations was tested in simulation.
 
 The extracted Ubuntu package passed a desktop smoke test with a synthetic 19-channel archive. It opened, edited and saved frequencies, aliases, receive-only and tones, and reloaded the result while preserving the source.
+
+All 28 tests also passed under Windows x64 Python in an isolated Wine build environment. The resulting Windows GUI executable opened successfully there. Serial operation on native Windows remains a bench test.
 
 ## Consolidated hardware tests
 

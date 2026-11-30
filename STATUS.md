@@ -6,11 +6,11 @@
 - The M43DGC90J2AA profile supports archive and raw backup editing. RX, TX, aliases, receive-only, standard PL, DPL and polarity, and the observed accessories are available with checksum repair and full-byte validation.
 - The desktop app has editable copies, save and save as, radio read and write, port selection, channel CSV import and export, configuration comparison, progress, log export and raw diagnostics.
 - Physical validation includes the v0.4 accessory write recorded in the assignment and a fresh 640-byte download from the same VHF radio on November 30, 2026. The expanded configuration writer has passed the simulated programming sequence.
-- Ubuntu provides a Debian package with dependency metadata, launcher and icon. The Windows portable build recipe and CI job require execution on a Windows runner.
+- Ubuntu provides a Debian package with dependency metadata, launcher and icon. The Windows x64 portable ZIP includes the self-contained executable, third-party notices and corresponding Studio source. A Windows Python run under Wine passed the test suite and the packaged executable opened its Studio window.
 
 ## Remaining implementation and verification
 
-- Independent physical tests of the 0.5 channel write workflow and Windows hardware access.
+- Independent physical tests of the 0.5 channel write workflow and USB access under native Windows 10 and Windows 11.
 - Codeplug layouts and write verification for UHF, additional M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
 - Scan list and priority encoding, channel count and ordering changes, bandwidth, power, busy channel lockout, timer, buttons and signalling. Controlled one-field RSS exports would resolve the remaining ambiguities. Structural edits also require tracing scan membership and references when a record moves.
 - Empty factory templates need model-specific evidence. Creating new files uses a validated reference template and keeps its calibration.

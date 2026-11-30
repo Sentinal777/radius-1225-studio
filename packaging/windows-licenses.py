@@ -13,11 +13,10 @@ shutil.copyfile(prefix / 'LICENSE.txt', destination / 'Python.txt')
 for pattern in ('tcl*/license.terms', 'tk*/license.terms'):
     for source in (prefix / 'tcl').glob(pattern):
         shutil.copyfile(source, destination / f'{source.parent.name}.txt')
-for name in ('pyserial', 'pyinstaller'):
-    distribution = importlib.metadata.distribution(name)
-    licenses = [file for file in distribution.files if file.name.lower().startswith(('license', 'copying'))
-                and '.dist-info' in file.as_posix()]
-    if not licenses:
-        raise SystemExit(f'Missing license notice for {name}')
-    for source in licenses:
-        shutil.copyfile(distribution.locate_file(source), destination / f'{name}-{source.name}')
+shutil.copyfile(Path(__file__).with_name('pyserial-LICENSE.txt'), destination / 'pyserial.txt')
+distribution = importlib.metadata.distribution('pyinstaller')
+notice = next((file for file in distribution.files if file.name == 'COPYING.txt'
+               and '.dist-info' in file.as_posix()), None)
+if notice is None:
+    raise SystemExit('Missing PyInstaller license notice.')
+shutil.copyfile(distribution.locate_file(notice), destination / 'PyInstaller.txt')
