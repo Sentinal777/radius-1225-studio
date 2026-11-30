@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Derived from Kamil Palkowski's codeplug_tool 0.1 (2024).
+"""Experimental archive parser; native backup parsing and no radio writes."""
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+import re
+
+SIZE=640
+OFF=0x6c
+STEPS=(6250,5000,3750,2500)
+PROFILES={'UHF': (128,44850000,400000000,520000000),
+          'VHF': (64,-44850000,136000000,174000000)}
+FILTERS={1:'LO',2:'MED',4:'HI'}
+
+def header_crc(b): return (-sum(b[:18])) & 255
+
+def channel_crc(b, stride=16):
+    n=b[OFF+1]
+    return (-(b[OFF]+n+sum(b[OFF+3:OFF+3+stride*n]))) & 255
+
+def identify(b):
+    """The supplied RSS 4.0 training archives have a plaintext trailer at 0x280."""
+    model=bytes(b[0x286:0x292]).decode('ascii',errors='replace')
+    if bytes(b[0x26b:0x280])!=b'(C) MOTOROLA INC 1997' or not re.fullmatch(r'[MP][0-9]{2}[A-Z]{3}[0-9]{2}[A-Z][0-9][A-Z]{2}',model):
+        return '', 'Unknown', '', ''
+    family='P1225' if model[0]=='P' else 'R1225' if model[4:6]=='RC' else 'M1225' if model[4:6]=='GC' else 'Unknown'
+    band={'3':'VHF','4':'UHF'}.get(model[2],'')
+    desc=bytes(b[0x29d:]).split(b'\0',1)[0].decode('ascii',errors='replace')
+    return model,family,band,desc
+
+
+def mhz_to_hz(value):
+    try: x=Decimal(value.strip())*1000000
+    except (InvalidOperation, AttributeError): raise ValueError('Enter a frequency in MHz.') from None
+    if not x.is_finite() or x!=x.to_integral_value() or x<0 or x>1000000000:
+        raise ValueError('Enter a valid frequency with at most six decimal places.')
+    return int(x)
+
+@dataclass
+class Archive:
+    raw: bytes
+    baseline: bytes
+    data: bytearray
+    encrypted: bool
+    stride: int = 16
+    model: str = ''
+    family: str = 'Unknown'
+    band_hint: str = ''
+    description: str = ''
+    ambiguous: bool = False
+    native: bool = False
+    @property
+    def can_edit(self): return self.stride==16 and not self.native and not self.ambiguous and self.family not in ('M1225','P1225')
+    def raw_record(self,ch):
+        i=self.position(ch)
+        return bytes(self.data[i:i+self.stride])
+    @property
+    def count(self): return self.data[OFF+1]
+    @classmethod
+    def load(cls, raw):
+        raw=bytes(raw)
+        if len(raw)<SIZE: raise ValueError('File is shorter than the known 640-byte archive block.')
+        b=bytearray(raw); encrypted=b[16]!=0
+        if encrypted:
+            salt=1; key=(b[16]-b[9]+b[8])&255
+            for i in range(10,SIZE):
+                if i!=16: b[i]^=key
+                salt=(salt*0x343fd+0x269ec3)&0xffffffff
+                key=((salt>>16&0x7fff)+b[i]+key)&255
+        if b[18]!=header_crc(b): raise ValueError('Header checksum mismatch; unsupported or damaged archive.')
+        n=b[OFF+1]
+        native=len(raw)==SIZE and not encrypted and bytes(b[0x26b:0x280])==b'(C) MOTOROLA INC 1997'
+        model,family,band,description=identify(b)
+        valid=[k for k in (15,16) if n>=1 and OFF+3+k*n<=SIZE and b[OFF+2]==channel_crc(b,k)]
+        if native:
+            if not 1<=n<=20: raise ValueError('Unsupported native codeplug record count.')
+            stride=15
+        elif family in ('M1225','P1225'): stride=15
+        elif family=='R1225': stride=16
+        else: stride=16 if 16 in valid else 15
+        if stride not in valid: raise ValueError('Unsupported channel layout or checksum mismatch; refusing to interpret archive.')
+        if encrypted:
+            b[16]=0; b[18]=header_crc(b)
+        return cls(raw,bytes(b),b,encrypted,stride,model,family,band,description,family=='Unknown' and len(valid)>1,native)
+    def position(self,ch):
+        if not isinstance(ch,int) or not 1<=ch<=self.count: raise ValueError('Invalid channel number.')
+        return OFF+3+self.stride*(ch-1)
+    def get(self,ch,band):
+        if not self.can_edit: raise ValueError('Mobile/portable frequency fields are not verified; raw records only.')
+        p,offset,lo,hi=PROFILES[band]; i=self.position(ch); b=self.data
+        n=((b[i+1]&7)<<8)|b[i+2]; a=(b[i+3]>>1)&127
+        hz=STEPS[b[i+1]>>6]*(p*n+a)+offset; f=b[i+13]&7
+        return {'channel':ch,'alias':f'{b[i]:02X}','hz':hz,'filter':FILTERS.get(f,f'Unknown ({f})'),
+                'plausible':lo<=hz<=hi and a<p and a<=n}
+    def rows(self,band): return [self.get(ch,band) for ch in range(1,self.count+1)]
+    def set(self,ch,band,hz=None,rxfilter=None):
+        if not self.can_edit: raise ValueError('This archive layout is read-only.')
+        p,offset,lo,hi=PROFILES[band]; i=self.position(ch); b=self.data
+        if not all(row['plausible'] for row in self.rows(band)):
+            raise ValueError('Profile does not plausibly decode every channel. No edits allowed.')
+        enc=None
+        if hz is not None:
+            if not isinstance(hz,int) or not lo<=hz<=hi: raise ValueError('Frequency outside profile guardrails.')
+            if hz!=self.get(ch,band)['hz']:
+                for k,step in enumerate(STEPS):
+                    if (hz-offset)%step: continue
+                    n,a=divmod((hz-offset)//step,p)
+                    if 0<=n<=2047 and a<p and a<=n: enc=(k,n,a); break
+                if enc is None: raise ValueError('Frequency not representable by known PLL fields.')
+        f=None
+        if rxfilter is not None:
+            f={v:k for k,v in FILTERS.items()}.get(rxfilter)
+            if f is None: raise ValueError('Unknown receiver filter.')
+        if enc:
+            k,n,a=enc; b[i+1]=(b[i+1]&0x38)|(k<<6)|(n>>8); b[i+2]=n&255; b[i+3]=(b[i+3]&1)|(a<<1)
+        if f is not None: b[i+13]=(b[i+13]&0xf8)|f
+        b[OFF+2]=channel_crc(b,self.stride)
+    def changes(self): return [(i,x,y) for i,(x,y) in enumerate(zip(self.baseline,self.data)) if x!=y]
+    def revert(self): self.data[:]=self.baseline
+    def export(self):
+        if not self.can_edit: raise ValueError('Mobile/portable test archive export is disabled.')
+        Archive.load(self.data) # Verify before producing a copy.
+        return bytes(self.data)
+
+
+def compare_archives(a,b):
+    """Compare normalized codeplug data, not encrypted bytes or trailer metadata."""
+    native_pair=(a.native and b.native) or (a.native and b.family=='M1225') or (b.native and a.family=='M1225')
+    if a.stride!=b.stride or (not native_pair and (a.model!=b.model or a.family!=b.family)):
+        raise ValueError('Compare archives from the same model and record layout.')
+    if a.raw[:10]!=b.raw[:10]:
+        raise ValueError('Compare two archives from the same radio (serial numbers differ).')
+    return [(i,x,y) for i,(x,y) in enumerate(zip(a.baseline[:SIZE],b.baseline[:SIZE])) if x!=y]
