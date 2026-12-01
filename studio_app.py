@@ -408,8 +408,18 @@ class Studio:
         self.status.set('Button assignments updated in Studio.')
 
     def make_accessories(self):
-        page = ttk.Frame(self.tabs, padding=16)
-        self.tabs.add(page, text='Accessories')
+        tab = ttk.Frame(self.tabs)
+        self.tabs.add(tab, text='Accessories')
+        view = tk.Canvas(tab, highlightthickness=0, background=self.root.cget('background'))
+        bar = ttk.Scrollbar(tab, orient='vertical', command=view.yview)
+        bar.pack(side='right', fill='y')
+        view.pack(side='left', fill='both', expand=True)
+        view.configure(yscrollcommand=bar.set)
+        page = ttk.Frame(view, padding=16)
+        pane = view.create_window(0, 0, anchor='nw', window=page)
+        page.bind('<Configure>', lambda event: view.configure(scrollregion=view.bbox('all')))
+        view.bind('<Configure>', lambda event: view.itemconfigure(pane, width=event.width))
+        self.accessory_view = view
         ttk.Label(page, text='Accessory package').grid(row=0, column=0, sticky='w', padx=(0, 12), pady=4)
         self.package_combo = ttk.Combobox(page, values=tuple(PACKAGE_CODES), width=26)
         self.package_combo.grid(row=0, column=1, sticky='w', pady=4)
