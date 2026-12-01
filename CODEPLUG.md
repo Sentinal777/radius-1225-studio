@@ -102,9 +102,13 @@ Both editors use low-side 44.85 MHz RX injection and prescaler 12 for RX and TX.
 
 ## UHF M1225 LS layout
 
-The physical M44DGC95A2AA has native signature `0c 01 35 14 16 02` and a 1998 copyright footer. The sampled image has checksum boundaries at `0x13`, `0x3a`, `0x65`, `0x73`, `0x87`, `0xb6` and `0xc7`. Big-endian pointers at `0x58`, `0x5a`, `0x62` and `0x5e` match the extension, conventional, LTR and alias sections respectively, relative to the `0x2d80` codeplug base.
+The physical M44DGC95A2AA has native signature `0c 01 35 14 16 02` and a 1998 copyright footer. The original factory archive uses `0c 01 35 13 16 01`. Both have a checksum per section. Big-endian pointers at `0x58`, `0x5a`, `0x62` and `0x5e` match the extension, conventional, LTR and optional alias sections respectively, relative to the `0x2d80` codeplug base. The used length is stored at `0x55`.
 
-The sampled conventional, LTR and alias headers contain a tag, checksum and count in that order. The conventional tag `0x2f` precedes one 17-byte row. RX and TX words start one and four bytes into the row. The first recorded LTR frequency pair begins at `0x8e`. Each of the five eight-byte entries holds RX and TX words at offsets 2 and 5. Both tables use the existing UHF frequency decoder. The LTR system fields, alias mapping, other LS layouts and write rules require further evidence.
+The conventional, LTR and alias headers place a checksum before the count. The conventional tag `0x2f` precedes a 14-byte row. An optional three-byte Talkaround word follows the row. RX and TX words start one and four bytes into the row. The eight-byte LTR frequency entries in the verified one-system layouts begin seven bytes into the LTR bank. Each holds RX and TX words at offsets 2 and 5. The optional alias bank holds seven bytes per name.
+
+Controlled LS v1.2 comparisons show dynamic reference selection on 6.25, 3.75 and 2.5 kHz grids and the 2.1 MHz reference on the sampled 5 kHz grid. An RX edit also updates the RX tracking filter, spur bit and an existing Talkaround word. A blank TX word is all `ff`, with filter preset 4 and the TX tone cleared. The LS uses `0x08` for the RX normal DPL selector and the shared `0x02` TX selector. Its RX tone changes preserve the existing filter flag in record byte 11. Busy-channel lockout is record byte 12 mask `0x80` and scan reply is record byte 13 mask `0x20`. Narrow channel spacing sets byte 13 mask `0x08` and byte 11 mask `0x40`. In wide spacing, the latter is the X-Pand setting.
+
+An original two-channel archive shows the Talkaround word following only the first conventional row in that sample. Per-row Talkaround gating and multi-channel layouts still need additional comparisons.
 
 ## Experimental RX and the RSS Shift key
 

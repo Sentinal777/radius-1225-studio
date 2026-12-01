@@ -15,23 +15,25 @@ from tkinter import filedialog, messagebox, ttk
 from channel_csv import export_channels, import_channels
 from diagnostics import report, report_to
 from m1225 import (AccessoryAudio, BUTTON_FUNCTIONS, GeneralSettings, MAX_DRAFT_CHANNELS, MODEL,
-                   SCAN_BUTTONS, MobileCodeplug, ScanSettings, ScanTiming, open_mobile, preview_uhf_mobile,
+                   SCAN_BUTTONS, MobileCodeplug, ScanSettings, ScanTiming, build_rss_archive, open_mobile, preview_uhf_mobile,
                    rss_frequency_entry)
 from m1225_accessories import (PACKAGE_CODES, PINS, PinSetting, accessory_mode, directions, functions,
                                package_pins, read_pins, set_rx_audio, store_pins)
 from m1225_signalling import DTMF_DEFAULT, GENERIC_HEADER, QCII_HEADER, DtmfSystem, PhoneEntry, decode_dtmf
+from m1225_ls import conventional_channel, set_conventional_channel
 import native_read
 import native_write
 from programming import accessory_settings, button_name, format_frequency, prepare_write, program
 from radius_core import Archive, compare_archives, mhz_to_hz
 from tone import CTCSS, DCS_WORDS
 
-VERSION = '0.8.1'
+VERSION = '0.8.2'
 TITLE = 'Radius 1225 Studio'
 FILE_TYPES = [('RSS archives and native backups', '*.arc *.450 *.bin'), ('All files', '*')]
 AUDIO_OPTIONS = ('Muted / de-emphasized', 'Unmuted / flat')
 TONE_OPTIONS = ('None', *(f'{tone / 10:.1f}' for tone in CTCSS),
                 *(f'D{code:03o}{polarity}' for code in sorted(DCS_WORDS) for polarity in 'NI'))
+LS_TONE_OPTIONS = tuple(tone for tone in TONE_OPTIONS if not tone.endswith('I'))
 ROW_FIELDS = ('alias', 'rx_hz', 'tx_hz', 'rx_tone', 'tx_tone', 'bandwidth', 'power', 'busy_lockout',
               'xpand', 'display', 'receiver', 'phone_system')
 ROW_LABELS = ('Alias', 'RX (MHz)', 'TX (MHz)', 'RX tone', 'TX tone', 'Bandwidth', 'Power', 'Busy channel lockout',
@@ -584,7 +586,7 @@ class Studio:
             for index, button in enumerate(buttons):
                 button.configure(state='normal' if supported and not self.busy and (items or index == 0) else 'disabled')
 
-    def signalling_dialog(self, title, update):
+    def settings_dialog(self, title, update):
         window, frame = self.channel_dialog(title)
         issue = tk.StringVar()
         ttk.Label(frame, textvariable=issue, wraplength=350).grid(
@@ -618,7 +620,7 @@ class Studio:
                 rows[index] = changed
                 self.mobile.set_dtmf_systems(rows)
 
-        frame = self.signalling_dialog('DTMF/Phone system', update)
+        frame = self.settings_dialog('DTMF/Phone system', update)
         for row, (label, value) in enumerate((('Access code', settings.access), ('Deaccess code', settings.deaccess),
                   ('Tone duration (s, 0 for continuous)', time_text(settings.duration)),
                   ('Tone interval (s)', time_text(settings.interval)), ('Pretime (s)', time_text(settings.pretime)),
@@ -652,7 +654,7 @@ class Studio:
                 rows[index] = changed
                 self.mobile.set_phone_entries(rows)
 
-        frame = self.signalling_dialog('Phone repertoire entry', update)
+        frame = self.settings_dialog('Phone repertoire entry', update)
         ttk.Label(frame, text='Phone number').grid(row=0, column=0, sticky='w', padx=(0, 8), pady=4)
         ttk.Entry(frame, textvariable=digits).grid(row=0, column=1, sticky='ew')
         ttk.Label(frame, text='LCD display').grid(row=1, column=0, sticky='w', pady=4)
@@ -792,6 +794,10 @@ class Studio:
     def focus_cell(self, event):
         row = self.table.identify_row(event.y)
         column = self.table.identify_column(event.x)
+        if row and self.ls_editable and not self.busy and int(row) <= self.archive.count:
+            self.table.selection_set(row)
+            self.run(self.open_channel)
+            return 'break'
         if not row or not column or not self.mobile or self.busy:
             return
         index = int(column[1:]) - 2
@@ -887,10 +893,14 @@ class Studio:
                                                            sticky='e', pady=(12, 0))
 
     def open_channel(self):
-        self.require_mobile()
         number = self.selected()
         if number is None:
             return
+        if self.ls_editable:
+            if number <= self.archive.count:
+                self.edit_ls_channel(number)
+            return
+        self.require_mobile()
         channel = self.mobile.channel(number)
         window, frame = self.channel_dialog(f'Channel {number}')
         editors = {}
@@ -905,6 +915,50 @@ class Studio:
             row=len(ROW_FIELDS), column=0, columnspan=2, sticky='w', pady=(8, 4))
         self.finish_channel_dialog(window, frame, lambda: ((number, {field: editor.get()
                                                                     for field, editor in editors.items()}),))
+
+    def edit_ls_channel(self, number):
+        channel = conventional_channel(self.archive, number)
+        editors = {}
+        flags = {field: tk.BooleanVar(value=getattr(channel, field))
+                 for field in ('busy_lockout', 'xpand', 'scan_reply')}
+
+        def update():
+            values = {field: channel_value(field, widget.get()) for field, widget in editors.items()}
+            set_conventional_channel(self.archive, number, **values,
+                                     **{field: variable.get() for field, variable in flags.items()})
+            self.uhf_preview = preview_uhf_mobile(self.archive)
+            self.status.set(f'Conventional channel {number} updated in Studio.')
+
+        frame = self.settings_dialog(f'Conventional channel {number}', update)
+        for row, (field, label) in enumerate((('rx_hz', 'RX (MHz)'), ('tx_hz', 'TX (MHz)'),
+                                             ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone'),
+                                             ('bandwidth', 'Channel spacing'))):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
+            editor = self.make_field(frame, field, channel_text(channel, field))
+            editor.grid(row=row, column=1, sticky='ew', pady=4)
+            editors[field] = editor
+            if field.endswith('_tone'):
+                editor.configure(values=LS_TONE_OPTIONS)
+        for row, (field, label) in enumerate((('busy_lockout', 'Busy channel lockout'), ('scan_reply', 'Scan reply')),
+                                             len(editors)):
+            ttk.Checkbutton(frame, text=label, variable=flags[field]).grid(row=row, column=0, sticky='w')
+        xpand = ttk.Checkbutton(frame, text='X-Pand', variable=flags['xpand'])
+        xpand.grid(row=len(editors) + 2, column=0, sticky='w')
+
+        def spacing_changed(event=None):
+            narrow = editors['bandwidth'].get() == 'Narrow'
+            xpand.configure(state='disabled' if narrow else 'normal')
+
+        editors['bandwidth'].bind('<<ComboboxSelected>>', spacing_changed)
+        spacing_changed()
+
+        def update_tx_tone(event=None):
+            editors['tx_tone'].configure(state='normal' if editors['tx_hz'].get().strip() else 'disabled')
+
+        editors['tx_hz'].bind('<KeyRelease>', update_tx_tone)
+        update_tx_tone()
+        ttk.Label(frame, text='Leave TX frequency blank for receive-only operation.').grid(
+            row=len(editors) + 3, column=0, columnspan=2, sticky='w', pady=(8, 4))
 
     def bulk_edit(self):
         selected = tuple(map(int, self.table.selection()))
@@ -988,7 +1042,9 @@ class Studio:
             'Edit channel…': selected is not None, 'Bulk edit…': len(self.table.selection()) > 1,
         }
         for label, button in self.channel_actions.items():
-            button.configure(state='normal' if enabled and available[label] else 'disabled')
+            ls_edit = (label == 'Edit channel…' and self.ls_editable and selected is not None
+                       and selected <= self.archive.count and not self.busy)
+            button.configure(state='normal' if ls_edit or enabled and available[label] else 'disabled')
 
     def refresh(self, selected=None):
         self.close_cell_editor()
@@ -1010,12 +1066,17 @@ class Studio:
                              f'{self.mobile.count} programmed channels')
         elif self.archive:
             for number, receive, transmit in self.uhf_preview:
-                mode = ('Conventional' if number == 1 else 'LTR pair') if self.archive.ls_native else 'Read only'
-                self.table.insert('', 'end', iid=str(number), values=(number, '', mhz(receive), mhz(transmit),
-                                                                      '', '', '', '', mode))
+                channel = (conventional_channel(self.archive, number)
+                           if self.archive.ls and number <= self.archive.count else None)
+                mode = 'Conventional' if channel else 'LTR pair' if self.archive.ls else 'Read only'
+                self.table.insert('', 'end', iid=str(number), values=(
+                    number, channel.alias if channel else '', mhz(receive), mhz(transmit),
+                    channel.rx_tone if channel else '', channel.tx_tone if channel else '',
+                    channel.bandwidth if channel else '', '', mode))
             band = f'{self.archive.band_hint}   ·   ' if self.archive.band_hint else ''
+            mode = 'Offline LS editing' if self.ls_editable else 'Read only'
             self.summary.set(f'{self.path.name}   ·   {self.archive.model or "Unidentified"}   ·   '
-                             f'{band}Read only')
+                             f'{band}{mode}')
             if self.layout_issue:
                 self.status.set(self.layout_issue)
         self.refresh_accessories()
@@ -1026,6 +1087,8 @@ class Studio:
             enabled = not self.busy and (not needs_document or self.mobile is not None)
             if label == 'Write radio' and self.mobile and self.mobile.profile.uhf:
                 enabled = False
+            if label == 'Save' and self.ls_editable and not self.busy:
+                enabled = True
             button.configure(state='normal' if enabled else 'disabled')
         if self.table.exists(str(selected)):
             self.table.selection_set(str(selected))
@@ -1037,6 +1100,10 @@ class Studio:
     def require_mobile(self):
         if not self.mobile:
             raise ValueError('Open a supported M1225 codeplug first.')
+
+    @property
+    def ls_editable(self):
+        return bool(self.archive and self.archive.ls and self.uhf_preview)
 
     def change_rows(self, action):
         self.require_mobile()
@@ -1090,9 +1157,9 @@ class Studio:
             try:
                 preview = preview_uhf_mobile(archive)
             except ValueError as exc:
-                if archive.ls_native:
+                if archive.ls:
                     issue = str(exc)
-        if new and mobile is None:
+        if new and mobile is None and not (archive.ls and preview):
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
         self.uhf_preview = preview
@@ -1125,14 +1192,16 @@ class Studio:
             self.open_path(Path(name).resolve(), new=new)
 
     def save_file(self):
-        self.require_mobile()
+        if not self.ls_editable:
+            self.require_mobile()
         if self.save_path:
             self.save_to(self.save_path)
         else:
             self.save_as()
 
     def save_as(self):
-        self.require_mobile()
+        if not self.ls_editable:
+            self.require_mobile()
         suffix = '.bin' if self.archive.native else '.arc'
         name = filedialog.asksaveasfilename(parent=self.root, defaultextension=suffix,
                                            initialfile=f'{self.path.stem}-edited{suffix}')
@@ -1140,11 +1209,13 @@ class Studio:
             self.save_to(Path(name).resolve())
 
     def save_to(self, path):
+        if not self.ls_editable:
+            self.require_mobile()
         if path == self.path or (path.exists() and path.samefile(self.path)):
             raise ValueError('Choose a new path to preserve the source codeplug.')
         if self.archive.native != (path.suffix.lower() == '.bin'):
             raise ValueError('Use .bin for native backups and .arc or .450 for encrypted archives.')
-        atomic_save(path, self.mobile.export())
+        atomic_save(path, self.archive.serialize() if self.ls_editable else self.mobile.export())
         self.saved = bytes(self.archive.data)
         self.saved_layout = tuple(self.layout)
         self.save_path = path
@@ -1152,23 +1223,32 @@ class Studio:
         self.status.set(f'Saved {path.name}')
 
     def export_rss(self):
-        self.require_mobile()
-        name = filedialog.asksaveasfilename(parent=self.root, defaultextension='.450',
-                                            filetypes=[('Motorola mobile archive', '*.450')],
-                                            initialfile=f'{self.path.stem[:8]}.450')
+        if not self.ls_editable:
+            self.require_mobile()
+        suffix = '.arc' if self.ls_editable else '.450'
+        name = filedialog.asksaveasfilename(parent=self.root, defaultextension=suffix,
+                                            filetypes=[('Motorola mobile archive', f'*{suffix}')],
+                                            initialfile=f'{self.path.stem[:8]}{suffix}')
         if not name:
             return
         path = Path(name).resolve()
-        if path.suffix.lower() != '.450':
-            raise ValueError('Use the .450 Motorola mobile archive extension.')
+        if path.suffix.lower() != suffix:
+            raise ValueError(f'Use the {suffix} Motorola mobile archive extension.')
         if path in (self.path, self.save_path) or (path.exists() and path.samefile(self.path)):
             raise ValueError('Choose a new path to preserve the source codeplug.')
-        atomic_save(path, self.mobile.export_rss())
+        if self.ls_editable:
+            output = (self.archive.serialize() if self.archive.encrypted else
+                      build_rss_archive(self.archive.data, self.archive.model))
+        else:
+            output = self.mobile.export_rss()
+        atomic_save(path, output)
         self.status.set(f'Exported encrypted Motorola archive {path.name}.')
 
     def revert(self):
         if self.archive and self.dirty() and self.discard_ok():
             self.archive.data[:] = self.saved or self.archive.baseline
+            if self.archive.ls:
+                self.uhf_preview = preview_uhf_mobile(self.archive)
             self.saved = bytes(self.archive.data)
             self.layout[:] = self.saved_layout
             self.refresh(self.selected())
@@ -1216,7 +1296,11 @@ class Studio:
         name = filedialog.askopenfilename(parent=self.root, filetypes=FILE_TYPES,
                                           title='Choose a codeplug from the same radio')
         if name:
-            source = Archive.load(self.mobile.export()) if self.mobile else self.archive
+            source = self.archive
+            if self.mobile:
+                source = Archive.load(self.mobile.export())
+            elif self.ls_editable:
+                source = Archive.load(self.archive.serialize())
             other = Archive.load(Path(name).read_bytes())
             diff = compare_archives(source, other)
             lines = [f'{len(diff)} bytes differ in the normalized codeplug.', '']

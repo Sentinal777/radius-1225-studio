@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from m1225 import MOBILE_PROFILES, encode_frequency, open_mobile, preview_uhf_mobile
-from radius_core import Archive, compare_archives, channel_crc, header_crc, OFF
+from m1225_ls import conventional_channel, set_conventional_channel
+from radius_core import Archive, compare_archives, channel_crc, crypt_archive, header_crc, OFF
 import native_read
 
 
@@ -27,6 +28,7 @@ def ls_fixture():
     data[:0xc7] = bytes(0xc7)
     data[:16] = b'TESTLS0001' + bytes.fromhex('0c 01 35 14 16 02')
     data[0x26b:] = b'(C) MOTOROLA INC 1998'
+    data[0x55:0x57] = b'\x00\xc7'
     for offset, pointer in ((0x58, 0x2de5), (0x5a, 0x2df3), (0x5e, 0x2e36), (0x62, 0x2e07)):
         data[offset:offset + 2] = pointer.to_bytes(2, 'big')
     data[0x73:0x76] = bytes.fromhex('2f 00 01')
@@ -34,6 +36,7 @@ def ls_fixture():
     data[0x7a:0x7d] = b'\xff' * 3
     data[0x87], data[0xb6] = 0x55, 0x5e
     data[0x89], data[0xb8] = 1, 2
+    data[0x8d] = 5
     for index, start in enumerate(range(0x8e, 0xb6, 8)):
         rx_hz = 462_625_000 + index * 25_000
         data[start + 2:start + 5] = encode_frequency(rx_hz, receive=True, profile=profile)
@@ -95,5 +98,31 @@ class NativeTests(unittest.TestCase):
         data[0x5b] ^= 1
         with self.assertRaisesRegex(ValueError, 'layout differs'):
             Archive.load(data)
+
+    def test_ls_encrypted_archive_round_trip(self):
+        data = bytearray(ls_fixture())
+        data.extend(b'JKAS01M44DGC95A2AA'.ljust(60, b'\x00'))
+        data[16] = 51
+        data[18] = header_crc(data)
+        crypt_archive(data, encrypt=True)
+        archive = Archive.load(data)
+        self.assertTrue(archive.encrypted)
+        self.assertTrue(archive.ls)
+        self.assertFalse(archive.can_edit)
+        self.assertEqual(archive.serialize(), data)
+
+    def test_ls_conventional_edits_protect_other_sections(self):
+        raw = ls_fixture()
+        archive = Archive.load(raw)
+        set_conventional_channel(archive, 1, rx_hz=453_050_000, tx_hz=453_250_000, rx_tone='D023N',
+                                 tx_tone='67.0', bandwidth='Narrow', busy_lockout=True, xpand=False,
+                                 scan_reply=True)
+        reread = Archive.load(archive.serialize())
+        channel = conventional_channel(reread, 1)
+        self.assertEqual((channel.rx_hz, channel.tx_hz), (453_050_000, 453_250_000))
+        self.assertEqual((channel.rx_tone, channel.tx_tone), ('D023N', '67.0'))
+        self.assertEqual(reread.data[0x82:0x84], b'\xc9\x29')
+        self.assertEqual(reread.data[:0x74], raw[:0x74])
+        self.assertEqual(reread.data[0x87:], raw[0x87:])
 
 if __name__=='__main__': unittest.main()

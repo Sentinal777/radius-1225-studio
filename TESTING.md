@@ -1,5 +1,9 @@
 # Testing Radius 1225 Studio
 
+## 0.8.2 LS archive comparison
+
+Motorola Radius 1225 LS RSS v1.2 in XP accepted an encrypted archive from Studio's native download and re-saved its exact 640-byte payload. The original factory LS archive passes an exact encrypted round trip. The archive suite covers 23 conventional edits. Add `--rss-ls-samples /path/to/private-xp-exports` to reproduce those comparisons. LS live programming remains unverified.
+
 ## 0.8.1 UHF M1225 LS bench
 
 The PL2303 cable delivered two complete 640-byte downloads from the M44DGC95A2AA. The backups match byte for byte. Studio matched the layout to the physical model and displayed six frequency rows from the backup. Automated cases cover the LS section checksums and pointers, raw round trip, and read-only dispatch. The bench used read commands only.

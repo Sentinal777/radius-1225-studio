@@ -12,7 +12,7 @@ icons="$stage/usr/share/icons/hicolor/128x128/apps"
 mkdir -p "$app/assets" "$docs" "$icons" "$stage/DEBIAN" "$stage/usr/bin" \
     "$stage/usr/share/applications" "$stage/usr/share/man/man1" dist
 install -m 644 studio_app.py radius_studio.py radius_core.py m1225.py native_read.py \
-    native_write.py diagnostics.py programming.py channel_csv.py tone.py m1225_accessories.py m1225_signalling.py "$app/"
+    native_write.py diagnostics.py programming.py channel_csv.py tone.py m1225_accessories.py m1225_signalling.py m1225_ls.py "$app/"
 install -m 644 assets/radius1225.png "$app/assets/"
 install -m 644 assets/radius1225.png "$icons/radius1225-studio.png"
 install -m 755 packaging/radius1225-studio "$stage/usr/bin/"

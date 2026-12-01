@@ -1,13 +1,13 @@
 # Radius 1225 Studio
 
-Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. The UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing for 450–470 MHz. The **M44DGC95A2AA** M1225 LS supports native backup and read-only frequency inspection for the verified layout. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
+Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. The UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing for 450–470 MHz. The **M44DGC95A2AA** M1225 LS supports native backup, offline conventional channel editing and encrypted LS archive export on the verified layout. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
 
 ## Install on Ubuntu
 
 From the repository directory, install the package with APT. APT resolves Python, Tk and serial dependencies.
 
 ```sh
-sudo apt install ./dist/radius1225-studio_0.8.1_all.deb
+sudo apt install ./dist/radius1225-studio_0.8.2_all.deb
 ```
 
 Launch **Radius 1225 Studio** from the application menu or run `radius1225-studio`. Your account needs access to the USB serial port. On a standard Ubuntu installation you can check this with `id -nG` and `ls -l /dev/ttyUSB0`. If the device belongs to `dialout`, an administrator can add your account to that group. Sign out and back in before using the cable.
@@ -16,7 +16,7 @@ To build the package from source, install `python3-tk` on the build machine and 
 
 ## Windows
 
-Extract `dist/Radius1225Studio-0.8.1-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
+Extract `dist/Radius1225Studio-0.8.2-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
 
 To build from source, use the **Build Studio packages** GitHub Actions workflow or the local PowerShell recipe below on a Windows x64 machine with Python 3.12 and Tcl/Tk. [PyInstaller operating mode](https://www.pyinstaller.org/en/stable/operating-mode.html)
 
@@ -31,6 +31,8 @@ Open an RSS archive or native backup. Double-click a spreadsheet cell to edit it
 
 **New from template** starts an editable copy with the template's identity and intact calibration. **Save As** creates a separate codeplug. An encrypted RSS source saves as an encrypted RSS archive. A raw download saves as a 640-byte `.bin` backup. **Export Motorola RSS archive** builds a 700-byte encrypted `.450` export for the verified VHF profile. Original RSS v4.0 opened such an export and saved it with the same 640-byte payload. **Save** updates the working copy after the first save. Saving is independent of radio programming.
 
+On the M1225 LS, **Edit channel** opens the conventional channel's offline frequency, spacing, tone, busy-channel lockout, X-Pand and scan reply settings. LTR frequency pairs are read-only. **Export Motorola RSS archive** generates an LS `.arc` file from the native backup or the edited configuration. Motorola Radius 1225 LS RSS v1.2 opened a Studio export and re-saved the same 640-byte payload.
+
 **General** contains radio identity, the time-out timer, mute behavior and display options. **Scan** has explicit membership checkboxes, priorities, timing, talkback and tones. **Buttons** assigns A, B and C. **Accessories** includes package modes, audio settings and a six-pin table. CHIRP CSV import applies to existing one-based locations and preserves settings outside the CSV format. [CHIRP Generic CSV format](https://github.com/kk7ds/chirp/blob/master/chirp/drivers/generic_csv.py)
 
 In **Edit channel**, set the per-channel Local/Distance choice and choose a configured DTMF/Phone system for a channel with TX enabled. A Local/Distance option button overrides the channel choice. Use **Signalling & Phone** to add, edit or delete DTMF systems and repertoire entries. To use the repertoire on the radio, assign an option button to **Phone Repertoire**. Mixed signalling banks and option-board systems are preserved as read-only.
@@ -41,7 +43,7 @@ Enable **Experimental RX** to edit an already receive-only row in the 140–184 
 
 ## Read and write
 
-Use a PL2303 cable with USB ID `067b:2303`. Close other software using the cable. Select **Read radio** and allow the session to finish. Studio saves a private raw backup in your home directory before decoding the layout. The verified VHF model opens for editing. The verified M1225 LS layout shows the conventional channel and LTR frequency pairs with Write Radio disabled.
+Use a PL2303 cable with USB ID `067b:2303`. Close other software using the cable. Select **Read radio** and allow the session to finish. Studio saves a private raw backup in your home directory before decoding the layout. The verified VHF model opens for programming. The verified M1225 LS layout opens with Write Radio disabled.
 
 Select **Write radio** to program the loaded edits directly. Studio makes a fresh complete backup, checks the radio's model and serial, and validates every proposed change. Review the list and select **Write to radio**. After restart, Studio independently reads the codeplug and writes a post-write backup. It reports success once all 640 bytes match. A previously saved `.bin` or original RSS archive can also be programmed onto the matching radio when Studio can reconstruct the differences from the fresh configuration.
 

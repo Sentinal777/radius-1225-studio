@@ -92,6 +92,6 @@ This inventory uses the installed RSS v4.0 menus and `1225.HLP` topics, the supp
 
 UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing. The first model has controlled frequency, alias and display comparisons. The second has verified layout recognition, a lossless encrypted round trip and a four-channel limit. UHF native programming requires independent bench proof of the layout, identity, supported settings and transport. The P1225 and R1225 training files remain available for inspection.
 
-The UHF **M44DGC95A2AA** M1225 LS has physically verified native read and backup support for the captured layout. Studio shows its conventional RX/TX words and LTR frequency pairs. LS editing and write support are still under investigation.
+The UHF **M44DGC95A2AA** M1225 LS has physically verified native read and backup support. In the supported single-conventional-channel layouts, Studio edits RX/TX, blank TX, spacing, PL and normal DPL, busy-channel lockout, X-Pand and scan reply offline. LTR frequency pairs are shown read-only. LS alias editing, multiple conventional channels, LTR mode and site programming, and physical writes remain under investigation.
 
 Motorola operator documentation corroborates mobile buttons and scan behavior. [Motorola M1225 Operator Guide](https://www.ccnvares.org/.mres/Motorola_m1225_operator_guide.pdf)

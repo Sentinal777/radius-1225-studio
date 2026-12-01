@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2
+
+- Open encrypted archives from Motorola 1225 LS RSS v1.2 and export encrypted LS archives from native reads.
+- Edit conventional RX, TX, receive-only, PL and normal DPL, channel spacing, busy-channel lockout, X-Pand and scan reply in the verified single-conventional-channel M1225 LS layouts.
+- Verify the supported edits against 23 original LS RSS archives and preserve the LTR, alias, factory and other configuration sections.
+
 ## 0.8.1
 
 - Verified native reads on a UHF M1225 LS (M44DGC95A2AA) and added read-only inspection of the captured conventional and LTR frequency tables.

@@ -1,5 +1,11 @@
 # Radius 1225 Studio status
 
+## 0.8.2
+
+- Motorola 1225 LS RSS v1.2 (HVN9001) in XP opened a Studio-generated M44DGC95A2AA archive and re-saved all 640 bytes exactly. Studio also opens the original LS factory archive and preserves its encryption and metadata on re-save.
+- Twenty-three controlled LS conventional edits match original RSS byte for byte. The editor covers frequency, spacing, PL and normal DPL, busy-channel lockout, X-Pand and scan reply in the verified single-conventional-channel layouts.
+- The separate LS RSS reported “Radio is not active” on the guest COM1 connection in both standard and slow I/O modes. Native Linux reads are verified. LS programming, multi-channel editing, LTR and site configuration remain open.
+
 ## 0.8.1
 
 - Two independent Linux reads of the M44DGC95A2AA M1225 LS matched all 640 bytes. The downloaded identity matched the radio label. The LS layout has a separate conventional table, LTR data and alias bank.

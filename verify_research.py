@@ -5,6 +5,7 @@ import argparse
 from pathlib import Path
 
 from m1225 import MobileCodeplug
+from m1225_ls import conventional_channel, set_conventional_channel
 from programming import apply_accessories, validated_changes
 from radius_core import Archive
 
@@ -126,6 +127,29 @@ def verify_signalling_and_uhf(samples):
     print('10 VHF edits, 6 UHF edits, the original RSS re-save and 3 encrypted round trips passed.')
 
 
+def verify_ls_rss(samples):
+    def archive(name):
+        return Archive.load((samples / f'{name}.ARC').read_bytes())
+
+    assert_payload(archive('MLSLIVE'), archive('MLSBASE'), 'LS archive re-saved by original RSS')
+    assert_payload(archive('MLSGEN'), archive('MLSGENOK'), 'Studio-generated LS archive re-saved by original RSS')
+    edits = tuple(('MLSBASE', name) for name in (
+        'MLSRX1', 'MLSRX2', 'MLSRX3', 'MLSRX4', 'MLSRX5', 'MLSRX6', 'MLSRX7', 'MLSRX9',
+        'MLSREF3', 'MLSREF5', 'MLSNAR', 'MLSTX1', 'MLSBCL', 'MLSXPAND', 'MLSSCAN',
+        'MLSCSQ', 'MLSDPL',
+    )) + (('MLSNAR', 'MLSWIDE'), ('MLSTX1', 'MLSBLANK'), ('MLSTX1', 'MLSTXPL'),
+          ('MLSTXPL', 'MLSTXDPL'), ('MLSTXPL', 'MLSBLNPL'), ('MLSCSQ', 'MLSPL67'))
+    fields = ('rx_hz', 'tx_hz', 'rx_tone', 'tx_tone', 'bandwidth', 'busy_lockout', 'xpand', 'scan_reply')
+    for before, after in edits:
+        source, target = archive(before), archive(after)
+        channel = conventional_channel(target, 1)
+        if source.data[:640] == target.data[:640]:
+            raise ValueError(f'{after} did not change a verified conventional-channel setting.')
+        set_conventional_channel(source, 1, **{field: getattr(channel, field) for field in fields})
+        assert_payload(source, target, after)
+    print(f'{len(edits)} LS conventional changes and the exact LS RSS re-save passed.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--original', type=Path, required=True)
@@ -133,12 +157,15 @@ def main():
     parser.add_argument('--native', type=Path)
     parser.add_argument('--rss4-samples', type=Path)
     parser.add_argument('--rss-v08-samples', type=Path)
+    parser.add_argument('--rss-ls-samples', type=Path)
     args = parser.parse_args()
     verify_experiments(args.original, args.samples)
     if args.rss4_samples:
         verify_rss4(args.original, args.rss4_samples)
     if args.rss_v08_samples:
         verify_signalling_and_uhf(args.rss_v08_samples)
+    if args.rss_ls_samples:
+        verify_ls_rss(args.rss_ls_samples)
     if args.native:
         original = load(args.original)
         native = load(args.native)

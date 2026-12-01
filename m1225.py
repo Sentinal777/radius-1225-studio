@@ -6,8 +6,8 @@ from datetime import date
 from secrets import randbelow
 from typing import Final
 
-from radius_core import (Archive, LS_ALIAS, LS_LTR_PAIRS, MAX_MOBILE_CHANNELS, OFF, SIZE, STEPS, channel_crc,
-                         crypt_archive, header_crc, mhz_to_hz)
+from radius_core import (Archive, MAX_MOBILE_CHANNELS, OFF, SIZE, STEPS, channel_crc, crypt_archive,
+                         header_crc, ls_layout, mhz_to_hz)
 from m1225_signalling import (DTMF_DEFAULT, DTMF_HEADER, PHONE_DEFAULT, PHONE_SIZE, PHONE_TAG, SYSTEM_SIZE,
                                SYSTEM_TAG, bank_records, decode_dtmf, decode_phone, encode_bank, encode_dtmf,
                                encode_phone)
@@ -147,7 +147,7 @@ def select_reference(oscillator, step):
     return selector
 
 
-def encode_frequency(hz, *, receive=False, experimental_rx=False, profile=VHF_PROFILE):
+def encode_frequency(hz, *, receive=False, experimental_rx=False, profile=VHF_PROFILE, reference=None):
     if hz is None and not receive:
         return RECEIVE_ONLY
     if receive and experimental_rx and not profile.uhf:
@@ -163,7 +163,7 @@ def encode_frequency(hz, *, receive=False, experimental_rx=False, profile=VHF_PR
     if spacing is None:
         raise ValueError('Frequency must lie on a 6.25, 5, 3.75 or 2.5 kHz grid.')
     step = STEPS[spacing]
-    selector = 2 if profile.uhf else select_reference(oscillator, step)
+    selector = reference if reference is not None else 2 if profile.uhf else select_reference(oscillator, step)
     quotient, remainder = divmod(oscillator, REFERENCES[selector])
     n = remainder // step
     prescaler = 12 if profile.uhf else 8 if receive else 4
@@ -816,15 +816,19 @@ class MobileCodeplug:
         if self.archive.encrypted:
             return self.export()
         self.validate()
-        today = date.today()
-        stamp = f'{RSS_MONTHS[today.month - 1]} {today.day:02d} {today.year:04d}'
-        metadata = RSS_ARCHIVE_MARKER + self.profile.model.encode('ascii') + stamp.encode('ascii')
-        metadata += b'Radius 1225 Studio'
-        result = bytearray(self.data[:SIZE] + metadata.ljust(60, b'\x00'))
-        result[16] = randbelow(255) + 1
-        result[18] = header_crc(result)
-        crypt_archive(result, encrypt=True)
-        return bytes(result)
+        return build_rss_archive(self.data, self.profile.model)
+
+
+def build_rss_archive(data, model):
+    today = date.today()
+    stamp = f'{RSS_MONTHS[today.month - 1]} {today.day:02d} {today.year:04d}'
+    metadata = RSS_ARCHIVE_MARKER + model.encode('ascii') + stamp.encode('ascii')
+    metadata += b'Radius 1225 Studio'
+    result = bytearray(data[:SIZE] + metadata.ljust(60, b'\x00'))
+    result[16] = randbelow(255) + 1
+    result[18] = header_crc(result)
+    crypt_archive(result, encrypt=True)
+    return bytes(result)
 
 
 def open_mobile(archive):
@@ -836,9 +840,10 @@ def open_mobile(archive):
 
 
 def preview_uhf_mobile(archive):
-    if archive.ls_native:
-        records = [archive.raw_record(1)]
-        records.extend(archive.data[start + 1:start + 8] for start in range(LS_LTR_PAIRS, LS_ALIAS, 8))
+    if archive.ls:
+        layout = ls_layout(archive.data)
+        records = [archive.raw_record(number) for number in range(1, layout.count + 1)]
+        records.extend(archive.data[start + 1:start + 8] for start in range(layout.pairs_start, layout.pairs_end, 8))
         rows = []
         for number, record in enumerate(records, 1):
             rx_hz = decode_frequency(record[1:4], receive=True, uhf=True)

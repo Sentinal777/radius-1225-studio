@@ -1,3 +1,9 @@
+radius1225-studio (0.8.2) unstable; urgency=medium
+
+  * Add offline conventional editing and LS RSS archive compatibility.
+
+ -- Radius 1225 Studio <studio@localhost>  Tue, 01 Dec 2026 17:45:00 -0600
+
 radius1225-studio (0.8.1) unstable; urgency=medium
 
   * Add physically verified M1225 LS read and offline backup inspection.

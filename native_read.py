@@ -12,7 +12,7 @@ import sys
 import time
 
 from diagnostics import report
-from radius_core import MAX_MOBILE_CHANNELS, OFF, SIZE, channel_crc, has_ls_header, header_crc, validate_ls_backup
+from radius_core import MAX_MOBILE_CHANNELS, OFF, SIZE, channel_crc, has_ls_header, header_crc, ls_layout
 
 
 def encode(data):
@@ -150,7 +150,7 @@ def read_radio(port, probe=False):
     if len(data) != SIZE or data[18] != header_crc(data):
         raise ValueError('Downloaded data failed length or archive header checksum')
     if has_ls_header(data):
-        validate_ls_backup(data)
+        ls_layout(data)
     elif not 1 <= data[OFF + 1] <= MAX_MOBILE_CHANNELS or data[OFF + 2] != channel_crc(data, 15):
         raise ValueError('Downloaded data failed M1225 channel checksum')
     return data
