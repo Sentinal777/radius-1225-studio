@@ -6,18 +6,18 @@ from pathlib import Path
 
 from diagnostics import report
 from m1225 import BUTTON_FUNCTIONS, MobileCodeplug, NO_ALIAS
+from m1225_accessories import OUTPUTS, PINS, PinSetting, accessory_mode, read_pins, set_rx_audio, store_pins
 import native_read
 import native_write
 from radius_core import Archive, SIZE
 
 
 def accessory_settings(data):
-    cos = next((name for name, values in native_write.COS.items()
-                if tuple(data[index] for index in (0x52, 0x56)) == values), None)
-    audio = next((name for name, value in native_write.AUDIO.items()
-                  if data[0x46] == value), None)
-    if cos is None or audio is None:
-        raise ValueError('Unrecognized accessory pin or audio settings.')
+    code = read_pins(data)[8]
+    cos = {OUTPUTS[0]: 'null', OUTPUTS[2]: 'pl', OUTPUTS[3]: 'csq'}.get(code.function)
+    audio = 'flat' if data[0x46] & 0x02 else 'muted'
+    if cos is None or code.direction != 'Output' or code.high:
+        raise ValueError('Unrecognized legacy pin 8 setting.')
     return cos, audio
 
 
@@ -25,9 +25,10 @@ def apply_accessories(data, cos, audio):
     accessory_settings(data)
     if cos not in native_write.COS or audio not in native_write.AUDIO:
         raise ValueError('Choose a supported pin 8 function and RX audio mode.')
-    data[0x52], data[0x56] = native_write.COS[cos]
-    data[0x46] = native_write.AUDIO[audio]
-    data[0x6b] = -sum(data[0x3a:0x6b]) & 255
+    pins = read_pins(data)
+    pins[8] = PinSetting('Output', OUTPUTS[native_write.COS[cos][1] & 0x0f], False, False)
+    store_pins(data, accessory_mode(data), pins)
+    set_rx_audio(data, audio == 'flat')
 
 
 def mobile(data):
@@ -44,16 +45,46 @@ def priority_mode(settings):
     return 'Off' if settings.priority is None else 'Single'
 
 
-def validated_changes(source, target, *, allow_accessories, experimental_rx=False, allow_reorder=False):
+def validated_changes(source, target, *, allow_accessories, experimental_rx=False, allow_reorder=False,
+                      layout=()):
     """Reconstruct target from edited settings and check every resulting byte."""
     old, new = mobile(source), mobile(target)
+    if old.data == new.data:
+        return ()
     descriptions = []
+    previous_buttons, desired_buttons = old.button_codes(), new.button_codes()
+    for label, before, after in zip('ABC', previous_buttons, desired_buttons):
+        if before != after:
+            descriptions.append(f'Button {label}   {button_name(before)} → {button_name(after)}')
+    if not new.talk_enabled:
+        old.set_buttons(desired_buttons)
+    if layout:
+        maximum = old.capacity
+        for operation, *positions in layout:
+            if operation == 'insert':
+                old.insert_channel(*positions)
+                descriptions.append(f'Insert receive-only channel at {positions[0]}.')
+            elif operation == 'duplicate':
+                old.duplicate_channel(*positions)
+                descriptions.append(f'Duplicate channel {positions[0]}.')
+            elif operation == 'delete':
+                old.delete_channel(*positions)
+                descriptions.append(f'Delete channel {positions[0]}.')
+            elif operation == 'move':
+                old.move_channel(*positions)
+                descriptions.append(f'Move channel {positions[0]} to {positions[1]}.')
+            else:
+                raise ValueError('Unrecognized channel layout edit.')
+            if old.count > maximum:
+                raise ValueError(f'The connected radio is configured for up to {maximum} channels.')
     original_order, new_order = old.alias_indices(), new.alias_indices()
-    if original_order != new_order:
-        if (not allow_reorder or len(set(original_order)) != old.count
-                or NO_ALIAS in original_order or old.count != new.count
-                or set(original_order) != set(new_order)):
-            raise ValueError('Live layout changes require the same count and unique, assigned alias indexes.')
+    if old.count != new.count:
+        raise ValueError('Live layout changes require replayable edits from the radio baseline.')
+    reordered = (original_order != new_order and NO_ALIAS not in original_order
+                 and len(set(original_order)) == old.count and set(original_order) == set(new_order))
+    if reordered and not layout:
+        if not allow_reorder:
+            raise ValueError('Enable the same-count reorder option for this saved layout.')
         for destination, identifier in enumerate(new_order, 1):
             previous = original_order.index(identifier) + 1
             if previous != destination:
@@ -61,12 +92,6 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
             position = old.alias_indices().index(identifier) + 1
             if position != destination:
                 old.move_channel(position, destination)
-    previous_buttons, desired_buttons = old.button_codes(), new.button_codes()
-    for label, before, after in zip('ABC', previous_buttons, desired_buttons):
-        if before != after:
-            descriptions.append(f'Button {label}   {button_name(before)} → {button_name(after)}')
-    if not new.talk_enabled:
-        old.set_buttons(desired_buttons)
     for existing, revised in zip(old.rows(), new.rows()):
         if revised.experimental_rx:
             if existing.rx_hz != revised.rx_hz and not experimental_rx:
@@ -81,21 +106,29 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
         for field, label in (('alias', 'Alias'), ('rx_hz', 'RX'), ('tx_hz', 'TX'),
                              ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone'),
                              ('bandwidth', 'Bandwidth'), ('power', 'Power'),
-                             ('busy_lockout', 'Busy channel lockout')):
+                             ('busy_lockout', 'Busy channel lockout'), ('xpand', 'X-Pand'),
+                             ('display', 'Display type')):
             before, after = getattr(existing, field), getattr(revised, field)
             if before != after:
                 if field.endswith('_hz'):
                     before, after = format_frequency(before), format_frequency(after)
-                if field == 'busy_lockout':
+                if field in ('busy_lockout', 'xpand'):
                     before, after = ('On' if value else 'Off' for value in (before, after))
                 descriptions.append(f'Channel {existing.number} · {label}   {before} → {after}')
         old.set_channel(existing.number, alias=revised.alias,
                         rx_hz=revised.rx_hz, tx_hz=revised.tx_hz,
                         rx_tone=revised.rx_tone, tx_tone=revised.tx_tone,
                         bandwidth=revised.bandwidth, power=revised.power,
-                        busy_lockout=revised.busy_lockout,
+                        busy_lockout=revised.busy_lockout, xpand=revised.xpand, display=revised.display,
                         experimental_rx=experimental_rx)
     old.set_buttons(desired_buttons)
+    previous_general, desired_general = old.general_settings(), new.general_settings()
+    if previous_general != desired_general:
+        descriptions.extend(setting_descriptions(previous_general, desired_general,
+            (('timeout', 'Time-out timer'), ('rekey_delay', 'Time-out rekey delay'),
+             ('standard_mute', 'Unmute/mute AND/STD'), ('talkaround_csq', 'Talkaround carrier squelch'),
+             ('amber_display', 'Amber display'), ('handset', 'Handset'))))
+        old.set_general(desired_general)
     try:
         previous_scan, desired_scan = old.scan_settings(), new.scan_settings()
     except ValueError:
@@ -114,12 +147,34 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
             if previous_scan.button != desired_scan.button:
                 descriptions.append(f'Scan button   {previous_scan.button} → {desired_scan.button}')
             old.set_scan(desired_scan)
+    previous_timing, desired_timing = old.scan_timing(), new.scan_timing()
+    if previous_timing != desired_timing:
+        descriptions.extend(setting_descriptions(previous_timing, desired_timing,
+            (('hang', 'Scan hang time'), ('sample', 'Priority sampling'), ('talkback', 'Scan talkback'),
+             ('active_tone', 'Active channel tone'), ('priority_tone', 'Priority channel tone'))))
+        old.set_scan_timing(desired_timing)
     if allow_accessories:
-        prior, desired = accessory_settings(old.data), accessory_settings(new.data)
-        for label, before, after in zip(('Pin 8', 'RX audio'), prior, desired):
-            if before != after:
-                descriptions.append(f'{label}   {before} → {after}')
-        apply_accessories(old.data, *desired)
+        if any(old.data[index] != new.data[index] for index in (0x52, *PINS.values())):
+            prior_mode, desired_mode = accessory_mode(old.data), accessory_mode(new.data)
+            if prior_mode != desired_mode:
+                descriptions.append(f'Accessory package   {prior_mode} → {desired_mode}')
+            prior_pins, desired_pins = read_pins(old.data), read_pins(new.data)
+            for number in PINS:
+                before, after = prior_pins[number], desired_pins[number]
+                if before != after:
+                    descriptions.append(f'Pin {number}   {format_pin(before)} → {format_pin(after)}')
+            store_pins(old.data, desired_mode, desired_pins)
+        if (old.data[0x46] ^ new.data[0x46]) & 2:
+            before = 'Unmuted / flat' if old.data[0x46] & 2 else 'Muted / de-emphasized'
+            after = 'Unmuted / flat' if new.data[0x46] & 2 else 'Muted / de-emphasized'
+            descriptions.append(f'RX audio   {before} → {after}')
+            set_rx_audio(old.data, bool(new.data[0x46] & 2))
+        before_audio, after_audio = old.accessory_audio(), new.accessory_audio()
+        if before_audio != after_audio:
+            descriptions.extend(setting_descriptions(before_audio, after_audio,
+                (('delay', 'Accessory power-up delay'), ('external_mic', 'External microphone'),
+                 ('post_limiter', 'TX flat audio bypass limiter'))))
+            old.set_accessory_audio(after_audio)
     if old.data != new.data:
         raise ValueError('Configuration changes include bytes outside verified settings.')
     return tuple(descriptions)
@@ -127,6 +182,29 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
 
 def format_frequency(hz):
     return 'Receive only' if hz is None else f'{hz / 1_000_000:.6f} MHz'
+
+
+def format_pin(pin):
+    state = 'active high' if pin.high else 'active low'
+    if pin.direction == 'Input':
+        state += ', debounce ' + ('on' if pin.debounce else 'off')
+    return f'{pin.function} ({pin.direction.lower()}, {state})'
+
+
+def setting_descriptions(before, after, fields):
+    def display(value, attribute):
+        if value is None:
+            return 'Off'
+        if type(value) is bool:
+            return 'On' if value else 'Off'
+        if attribute in ('hang', 'sample', 'delay'):
+            return f'{value * 0.0165:.3f} s'
+        return f'{value} s' if attribute == 'timeout' else value
+
+    for attribute, label in fields:
+        prior, desired = getattr(before, attribute), getattr(after, attribute)
+        if prior != desired:
+            yield f'{label}   {display(prior, attribute)} → {display(desired, attribute)}'
 
 
 @dataclass(frozen=True)
@@ -138,14 +216,15 @@ class WritePlan:
     backup: Path
     experimental_rx: bool = False
     allow_reorder: bool = False
+    layout: tuple = ()
 
 
 def prepare_write(device, edit_baseline, edited, directory, *, require_current=False,
-                  experimental_rx=False, allow_reorder=False):
+                  experimental_rx=False, allow_reorder=False, layout=()):
     """Validate in-memory edits and reconcile the candidate with a fresh radio read."""
     edit_baseline, edited = (bytes(value[:SIZE]) for value in (edit_baseline, edited))
     validated_changes(edit_baseline, edited, allow_accessories=True, experimental_rx=experimental_rx,
-                      allow_reorder=allow_reorder)
+                      allow_reorder=allow_reorder, layout=layout)
     if native_write.choose_port(device) != device:
         raise ValueError('Programming cable changed.')
     with native_write.open_port(device) as port:
@@ -156,16 +235,19 @@ def prepare_write(device, edit_baseline, edited, directory, *, require_current=F
         raise ValueError('The connected radio serial number differs from this codeplug.')
     if require_current and before != edit_baseline:
         raise ValueError('The radio changed since the session began. Read it again before editing.')
+    if layout and before != edit_baseline:
+        raise ValueError('Read this radio before writing a changed channel layout.')
     # For a saved codeplug, only the differences that the live codec can reproduce are accepted.
     changes = validated_changes(before, edited, allow_accessories=True, experimental_rx=experimental_rx,
-                                allow_reorder=allow_reorder)
-    return WritePlan(device, before, edited, changes, backup, experimental_rx, allow_reorder)
+                                allow_reorder=allow_reorder, layout=layout)
+    return WritePlan(device, before, edited, changes, backup, experimental_rx, allow_reorder, layout)
 
 
 def program(plan, directory, confirm):
     """Write an explicitly authorized plan and verify a fresh full read."""
     changes = validated_changes(plan.before, plan.target, allow_accessories=True,
-                                experimental_rx=plan.experimental_rx, allow_reorder=plan.allow_reorder)
+                                experimental_rx=plan.experimental_rx, allow_reorder=plan.allow_reorder,
+                                layout=plan.layout)
     if not changes or changes != plan.changes:
         raise ValueError('The reviewed write plan changed or is empty.')
     if plan.backup.read_bytes() != plan.before:

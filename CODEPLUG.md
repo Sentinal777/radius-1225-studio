@@ -2,7 +2,7 @@
 
 ## Archive and sections
 
-RSS examples have a 640-byte encrypted block and 60-byte plaintext trailer. The trailer includes the model number. The first ten bytes hold radio identity. Archive byte 16 supplies the salt byte for the rolling cipher. The header checksum covers bytes 0–17 and is stored at 18. Studio normalizes the salt to zero when comparing decrypted bytes, and restores the original salt and computes the corresponding checksum when saving an encrypted archive. Every trailer byte is preserved.
+RSS examples have a 640-byte encrypted block and 60-byte plaintext trailer. The trailer starts with `JKAS01`, a 12-byte model, an 11-byte English date, and a NUL-terminated description. The first ten bytes hold radio identity. Archive byte 16 supplies the salt byte for the rolling cipher. Studio normalizes the salt and header checksum on load. An RSS save restores the original salt and preserves the trailer. A native export writes encrypted data with a nonzero salt and generates the model trailer. Native-generated archives have been round-tripped in Studio and await opening in original RSS.
 
 For the named-channel M43DGC90J2AA layout, header bytes 10–15 are `0c 02 31 11 15 02`. The native download contains this prefix and its radio identity, while the original RSS trailer independently supplies the model for physical writes.
 
@@ -17,7 +17,7 @@ For the named-channel M43DGC90J2AA layout, header bytes 10–15 are `0c 02 31 11
 
 Channel, alias and talkaround sums each include their own checksum. The channel and alias sums also include their section tag and count. The low six bits of record byte 0 reference an alias slot. RSS segment 3 routine `0x0d82` reassociates aliases by calling the segment 2 writer at `0x797e`, which stores the one-based slot minus one through mask `0x3f`. The no-alias value is `0x3f`. The alias table stays in place on a same-count reorder. The three-byte talkaround table is ordered by row.
 
-The 19-channel hardware sample fits this layout. Studio can stage as many as 24 records when alias usage fits the 640-byte block. The tables must end before `0x26b`. With Talkaround active, the space budget is 7 bytes of headers and checksums plus 18 bytes per channel and 8 per alias. With Talkaround disabled, the budget is 6 bytes plus 15 per channel and 8 per alias. The big-endian used length starts at `0x5c`, the absolute alias pointer at `0x67`, and the absolute Talkaround pointer at `0x69`. The latter is zero when Talkaround is disabled. Byte `0x42` uses bit `0x04` for Talkaround and bit `0x01` for the 24-channel capacity setting. Count changes and compacted alias indices remain offline drafts pending hardware checks. Other model variants require independent layout verification.
+Studio can stage as many as 24 records when alias usage fits the 640-byte block. The tables must end before `0x26b`. With Talkaround active, the space budget is 7 bytes of headers and checksums plus 18 bytes per channel and 8 per alias. With Talkaround disabled, the budget is 6 bytes plus 15 per channel and 8 per alias. The big-endian used length starts at `0x5c`, the absolute alias pointer at `0x67`, and the absolute Talkaround pointer at `0x69`. The latter is zero when Talkaround is disabled. Byte `0x42` bit `0x04` controls Talkaround carrier squelch and is separate from table presence. Bit `0x01` sets the 24-channel capacity. Physical insertion and deletion verified counts 19 and 20. The planner limits live edits to the active capacity and reconstructs the layout from the current baseline.
 
 ## VHF synthesizer
 
@@ -55,6 +55,8 @@ Controlled RSS 4.0 exports on Windows XP established the following fields. Recor
 | Record `11`, mask `0x80` | High power when set, low power when clear |
 | Record `12`, mask `0x80` | Busy channel lockout |
 | Record `13`, mask `0x08` | Narrow channel spacing when set |
+| Record `11`, mask `0x40` | X-Pand |
+| Record `0`, mask `0xc0` | `0x00` Default display, `0x40` Alias display |
 | `0x3e` | Scan button `0x85` assigned, `0x00` unassigned |
 | `0x3f–0x41` | Buttons A, B and C |
 | `0x49`, mask `0xc0` | No priority `0x00`, single priority `0x40`, dual priority `0x80` |
@@ -62,7 +64,28 @@ Controlled RSS 4.0 exports on Windows XP established the following fields. Recor
 | `0x4d`, `0x4c`, `0x4b` | Scan membership for channels 1–8, 9–16 and 17–24, lowest channel in each group in bit 0 |
 | `0x4f` | One-based fixed priority channel, `0xff` when unset |
 
-Button codes are `0x00` Unassigned, `0x04` Volume Set, `0x08` LCD Backlight, `0x09` Talkaround, `0x0a` Local/Distance, `0x0c` Phone Repertoire, `0x12` High/Low Power and `0x83` Monitor/Volume Set. Removing the last Talkaround assignment clears the flag and pointer and removes the words. Setting no priority disables the sample timer at `0x47` with `0xff`. Turning priority on from no priority uses the observed stock `0x37` sample value. Studio keeps other scan timing and tone settings unchanged. RSS preserves the position bitmap after deleting a row and asks the operator to review Scan. Studio moves the position references with the remaining channels.
+Button codes are `0x00` Unassigned, `0x04` Volume Set, `0x08` LCD Backlight, `0x09` Talkaround, `0x0a` Local/Distance, `0x0c` Phone Repertoire, `0x12` High/Low Power and `0x83` Monitor/Volume Set. Removing the last Talkaround assignment clears the carrier-squelch flag and pointer and removes the words. Setting no priority disables the sample timer at `0x47` with `0xff`. Turning priority on from no priority uses the observed stock `0x37` sample value. RSS preserves the position bitmap after deleting a row and asks the operator to review Scan. Studio moves the position references with the remaining channels.
+
+RSS DLL segment 2 around `0x9f4c–0xa05f` and segment 10 choice records at `0x0e20–0x0e56` establish scan flag masks in `0x49`. `0x20` enables talkback, `0x08` enables the priority tone, and `0x02` enables the active channel tone. Scan hang time at `0x48` and priority sampling at `0x47` use 16.5 ms per tick. The same tick applies to accessory power-up delay at `0x53`.
+
+## General and expanded accessories
+
+The radio-wide descriptor initializer in RSS DLL segment 2 at `0x9821–0xac9b` supplies byte offsets and masks. Segment 10 tables name settings and their values. Time-out seconds occupy `0x43` and zero disables the timer. Byte `0x42` carries rekey delay at `0x40`, AND/STD muting at `0x20`, amber display at `0x08` and Talkaround carrier squelch at `0x04`. In `0x46`, bit `0x20` enables the handset, bit `0x08` enables external mic audio, bit `0x02` selects unmuted/flat RX, and bit `0x01` routes flat TX audio after the limiter.
+
+| Pin | Function byte | Direction |
+| --- | --- | --- |
+| 4 | `0x59` | Fixed output |
+| 6 | `0x54` | Fixed input |
+| 8 | `0x56` | Input or output |
+| 9 | `0x55` | Fixed input |
+| 12 | `0x57` | Input or output |
+| 14 | `0x58` | Input or output |
+
+Function codes use the low nibble. Outputs encode 0 Unassigned, 1 External Alarm, 2 PL/DPL-qualified carrier detect, and 3 raw carrier detect. Inputs encode 0 Unassigned, 1 External PTT, 2 I/O Hook, 3 RX Audio Mute, and 4 Public Address on this mobile. The active-high mask is `0x40`, input debounce is `0x20`, and bidirectional pins use `0x80` for output. Byte `0x52` low nibble selects General I/O `1`, Remote `2`, Phone Patch `3`, and Public Address `8`. `0x80` indicates custom pin assignments. The package and pin constants also appear in the segment 2 routines rooted at `0xae04`, `0xb080`, `0xb7f4`, and `0xba70`.
+
+## Signalling investigation
+
+RSS segment 2 initializer `0x70a0–0x72a8` accesses three assignment fields in record byte `14`, with masks `0x07`, `0x38` and `0xc0`. Its data tables link to names for None, Generic, QCII, MDC-1200 and DTMF/Phone. The initial VHF archive has no active system assignments. The display or applicability of each system and the surrounding records need nonempty archives before write support. Local/Distance has a separate table in segment 10 near `0x0b0c`. Its raw per-row location has yet to be established.
 
 ## Evidence for later model work
 

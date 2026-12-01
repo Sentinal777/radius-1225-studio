@@ -1,3 +1,9 @@
+radius1225-studio (0.7.0) unstable; urgency=medium
+
+  * Program native in-memory edits and add VHF scan, general and accessory controls.
+
+ -- Radius 1225 Studio <studio@localhost>  Tue, 01 Dec 2026 01:30:00 -0600
+
 radius1225-studio (0.6.0) unstable; urgency=medium
 
   * Add guarded experimental RX and variable-sized channel archive drafts.

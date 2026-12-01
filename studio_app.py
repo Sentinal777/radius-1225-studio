@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Native Tk application for Radius 1225 Studio."""
 
+import csv
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 import io
 import os
@@ -12,21 +14,30 @@ from tkinter import filedialog, messagebox, ttk
 
 from channel_csv import export_channels, import_channels
 from diagnostics import report, report_to
-from m1225 import BUTTON_FUNCTIONS, MAX_DRAFT_CHANNELS, MODEL, SCAN_BUTTONS, ScanSettings, open_mobile, rss_frequency_entry
+from m1225 import (AccessoryAudio, BUTTON_FUNCTIONS, GeneralSettings, MAX_DRAFT_CHANNELS, MODEL,
+                   SCAN_BUTTONS, MobileCodeplug, ScanSettings, ScanTiming, open_mobile, preview_uhf_mobile,
+                   rss_frequency_entry)
+from m1225_accessories import (PACKAGE_CODES, PINS, PinSetting, accessory_mode, directions, functions,
+                               package_pins, read_pins, set_rx_audio, store_pins)
 import native_read
 import native_write
-from programming import accessory_settings, apply_accessories, button_name, format_frequency, prepare_write, program
+from programming import accessory_settings, button_name, format_frequency, prepare_write, program
 from radius_core import Archive, compare_archives, mhz_to_hz
+from tone import CTCSS, DCS_WORDS
 
-VERSION = '0.6.0'
+VERSION = '0.7.0'
 TITLE = 'Radius 1225 Studio'
 FILE_TYPES = [('RSS archives and native backups', '*.arc *.450 *.bin'), ('All files', '*')]
-COS_OPTIONS = {
-    'Disabled': 'null',
-    'PL/DPL-qualified carrier detect': 'pl',
-    'Raw carrier detect': 'csq',
-}
-AUDIO_OPTIONS = {'Muted / de-emphasized': 'muted', 'Unmuted / flat': 'flat'}
+AUDIO_OPTIONS = ('Muted / de-emphasized', 'Unmuted / flat')
+TONE_OPTIONS = ('None', *(f'{tone / 10:.1f}' for tone in CTCSS),
+                *(f'D{code:03o}{polarity}' for code in sorted(DCS_WORDS) for polarity in 'NI'))
+ROW_FIELDS = ('alias', 'rx_hz', 'tx_hz', 'rx_tone', 'tx_tone', 'bandwidth', 'power', 'busy_lockout', 'xpand', 'display')
+ROW_LABELS = ('Alias', 'RX (MHz)', 'TX (MHz)', 'RX tone', 'TX tone', 'Bandwidth', 'Power', 'Busy channel lockout',
+              'X-Pand', 'Display type')
+ROW_CHOICES = {'rx_tone': TONE_OPTIONS, 'tx_tone': TONE_OPTIONS,
+               'bandwidth': ('Wide', 'Narrow'), 'power': ('High', 'Low'), 'busy_lockout': ('Off', 'On'),
+               'xpand': ('Off', 'On'), 'display': ('Alias', 'Default')}
+TIME_STEP = Decimal('0.0165')
 
 
 def atomic_save(path, data):
@@ -45,16 +56,58 @@ def mhz(value):
     return '' if value is None else f'{value / 1_000_000:.6f}'
 
 
+def channel_text(channel, field):
+    value = getattr(channel, field)
+    if field.endswith('_hz'):
+        return mhz(value)
+    if field in ('busy_lockout', 'xpand'):
+        return 'On' if value else 'Off'
+    return value
+
+
+def channel_value(field, text):
+    if field == 'rx_hz':
+        if any(character in '!@#$%^&*()' for character in text):
+            return rss_frequency_entry(text)[0]
+        return mhz_to_hz(text)
+    if field == 'tx_hz':
+        return None if not text.strip() else mhz_to_hz(text)
+    if field in ('busy_lockout', 'xpand'):
+        if text not in ROW_CHOICES[field]:
+            raise ValueError('Select On or Off.')
+        return text == 'On'
+    return text
+
+
+def time_text(value):
+    return '' if value is None else str((value * TIME_STEP).quantize(Decimal('0.001'), rounding=ROUND_HALF_UP))
+
+
+def time_ticks(value):
+    try:
+        duration = Decimal(value)
+    except InvalidOperation:
+        raise ValueError('Enter time in seconds.') from None
+    if not duration.is_finite() or not 0 <= duration <= Decimal('4.2'):
+        raise ValueError('Enter time within 0–4.200 seconds.')
+    return int((duration / TIME_STEP).to_integral_value(rounding=ROUND_HALF_UP))
+
+
 class Studio:
     def __init__(self, root):
         self.root = root
         self.archive = self.mobile = self.path = self.save_path = None
         self.layout_issue = ''
+        self.uhf_preview = ()
         self.saved = b''
         self.radio_baseline = b''
         self.live_session = False
+        self.layout = []
+        self.saved_layout = ()
         self.busy = False
         self.port = None
+        self.cell_editor = None
+        self.quick_number = None
         self.summary = tk.StringVar(value='Open an RSS archive or read a radio to get started.')
         self.status = tk.StringVar(value='Ready')
         self.port_label = tk.StringVar(value='Cable · Auto detect')
@@ -103,6 +156,7 @@ class Studio:
         self.tabs = ttk.Notebook(body)
         self.tabs.pack(fill='both', expand=True)
         self.make_channel_editor()
+        self.make_general()
         self.make_radio_settings()
         self.make_accessories()
         self.make_menus()
@@ -121,10 +175,14 @@ class Studio:
                                 command=lambda name=label: self.run(lambda: self.change_rows(name)))
             button.pack(side='left', padx=(0, 5))
             self.channel_actions[label] = button
+        for label, command in (('Edit channel…', self.open_channel), ('Bulk edit…', self.bulk_edit)):
+            button = ttk.Button(actions, text=label, command=lambda fn=command: self.run(fn))
+            button.pack(side='right', padx=(5, 0))
+            self.channel_actions[label] = button
         table = ttk.Frame(page)
         table.pack(fill='both', expand=True)
         self.table = ttk.Treeview(table, columns=('location', 'alias', 'rx', 'tx', 'rx_tone', 'tx_tone', 'bandwidth', 'power', 'mode'),
-                                  show='headings', selectmode='browse')
+                                  show='headings', selectmode='extended')
         self.table.tag_configure('alternate', background='#f0f5f9')
         for column, name, width, anchor in (
             ('location', 'Channel', 84, 'center'), ('alias', 'Alias', 160, 'w'),
@@ -141,29 +199,32 @@ class Studio:
         scroll.pack(side='right', fill='y')
         self.table.bind('<<TreeviewSelect>>', self.select_row)
         self.table.bind('<Double-1>', self.focus_cell)
+        self.table.bind('<Return>', lambda event: self.run(self.open_channel))
+        self.table.bind('<Control-c>', lambda event: self.channel_clipboard(self.copy_rows))
+        self.table.bind('<Control-v>', lambda event: self.channel_clipboard(self.paste_rows))
         self.inputs = {}
         self.entries = {}
         editor = ttk.Frame(page, padding=(0, 12, 0, 0))
         editor.pack(fill='x')
-        for column, field in enumerate(('Alias', 'RX (MHz)', 'TX (MHz)', 'RX tone', 'TX tone')):
+        for column, (field, key) in enumerate(zip(ROW_LABELS[:5], ROW_FIELDS[:5])):
             panel = ttk.Frame(editor)
             panel.grid(row=0, column=column, sticky='ew', padx=(0, 8))
             ttk.Label(panel, text=field).pack(anchor='w')
             self.inputs[field] = tk.StringVar()
-            entry = ttk.Entry(panel, textvariable=self.inputs[field], width=12)
+            entry = (ttk.Combobox(panel, textvariable=self.inputs[field], values=TONE_OPTIONS, width=12)
+                     if field.endswith('tone') else ttk.Entry(panel, textvariable=self.inputs[field], width=12))
             entry.pack(fill='x', pady=(3, 0))
-            entry.bind('<Return>', lambda event: self.run(self.apply_row))
+            self.bind_commit(entry, lambda label=field, name=key: self.quick_change(name, self.inputs[label].get()))
+            entry.bind('<<ComboboxSelected>>', lambda event, label=field, name=key:
+                       self.update_settings(lambda: self.quick_change(name, self.inputs[label].get())))
             self.entries[field] = entry
             editor.columnconfigure(column, weight=1)
         self.rx_only = tk.BooleanVar()
         self.experimental = tk.BooleanVar()
         self.allow_reorder = tk.BooleanVar()
         self.receive_toggle = ttk.Checkbutton(editor, text='Receive only', variable=self.rx_only,
-                                              command=self.update_editor)
+                                              command=lambda: self.update_settings(self.quick_receive_only))
         self.receive_toggle.grid(row=0, column=5, sticky='s', padx=(0, 8))
-        self.apply_button = ttk.Button(editor, text='Apply to channel',
-                                       command=lambda: self.run(self.apply_row))
-        self.apply_button.grid(row=0, column=6, sticky='s')
         ttk.Label(editor, text='Tones accept None, CTCSS in Hz, or DCS such as D023N or D023I.').grid(
             row=1, column=0, columnspan=5, sticky='w', pady=(6, 0))
         self.experimental_toggle = ttk.Checkbutton(
@@ -175,57 +236,83 @@ class Studio:
         self.power = tk.StringVar()
         self.busy_lockout = tk.BooleanVar()
         self.radio_editors = []
-        for label, value, choices in (('Bandwidth', self.bandwidth, ('Wide', 'Narrow')),
-                                      ('Power', self.power, ('High', 'Low'))):
+        for key, label, value in (('bandwidth', 'Bandwidth', self.bandwidth), ('power', 'Power', self.power)):
             ttk.Label(options, text=label).pack(side='left', padx=(0, 6))
-            button = ttk.Combobox(options, textvariable=value, values=choices, width=9, state='readonly')
+            button = ttk.Combobox(options, textvariable=value, values=ROW_CHOICES[key], width=9, state='readonly')
             button.pack(side='left', padx=(0, 15))
+            button.bind('<<ComboboxSelected>>', lambda event, name=key, var=value:
+                        self.update_settings(lambda: self.quick_change(name, var.get())))
             self.radio_editors.append(button)
         self.lockout_toggle = ttk.Checkbutton(options, text='Busy channel lockout',
-                                             variable=self.busy_lockout)
+                                             variable=self.busy_lockout, command=lambda: self.update_settings(
+                                                 lambda: self.quick_change('busy_lockout',
+                                                                           'On' if self.busy_lockout.get() else 'Off')))
         self.lockout_toggle.pack(side='left')
 
     def make_radio_settings(self):
         page = ttk.Frame(self.tabs, padding=14)
-        self.tabs.add(page, text='Scan & Buttons')
+        self.tabs.add(page, text='Scan')
         page.columnconfigure(0, weight=1)
         page.rowconfigure(0, weight=1)
         scan = ttk.LabelFrame(page, text='Scan list', padding=10)
-        scan.grid(row=0, column=0, sticky='nsew', padx=(0, 12))
+        scan.grid(row=0, column=0, sticky='nsew')
         scan.columnconfigure(0, weight=1)
         scan.rowconfigure(0, weight=1)
-        self.scan_list = tk.Listbox(scan, selectmode='multiple', exportselection=False, height=8)
-        self.scan_list.grid(row=0, column=0, columnspan=2, sticky='nsew')
-        scrollbar = ttk.Scrollbar(scan, command=self.scan_list.yview)
-        scrollbar.grid(row=0, column=2, sticky='ns')
-        self.scan_list.configure(yscrollcommand=scrollbar.set)
+        self.scan_list = []
+        members = ttk.Frame(scan)
+        members.grid(row=0, column=0, columnspan=2, sticky='nsew')
+        for column in range(3):
+            members.columnconfigure(column, weight=1)
+        for index in range(MAX_DRAFT_CHANNELS):
+            selected = tk.BooleanVar()
+            toggle = ttk.Checkbutton(members, variable=selected, command=self.change_scan)
+            toggle.grid(row=index % 8, column=index // 8, sticky='w', padx=(0, 8), pady=2)
+            self.scan_list.append((toggle, selected))
         self.scan_priority = tk.StringVar()
         ttk.Label(scan, text='Priority channel').grid(row=1, column=0, sticky='w', pady=(8, 0))
         self.priority_combo = ttk.Combobox(scan, textvariable=self.scan_priority, width=25)
         self.priority_combo.grid(row=1, column=1, sticky='ew', pady=(8, 0))
+        self.priority_combo.bind('<<ComboboxSelected>>', self.change_scan)
         self.dual_priority = tk.BooleanVar()
-        self.dual_toggle = ttk.Checkbutton(scan, text='Dual priority', variable=self.dual_priority)
+        self.dual_toggle = ttk.Checkbutton(scan, text='Dual priority · second follows channel at scan start',
+                                           variable=self.dual_priority, command=self.change_scan)
         self.dual_toggle.grid(row=2, column=1, sticky='w', pady=(5, 0))
         self.scan_button = tk.StringVar()
         ttk.Label(scan, text='Scan button').grid(row=3, column=0, sticky='w', pady=(6, 0))
         self.scan_combo = ttk.Combobox(scan, textvariable=self.scan_button, values=SCAN_BUTTONS, width=31)
         self.scan_combo.grid(row=3, column=1, sticky='ew', pady=(6, 0))
-        self.apply_scan_button = ttk.Button(scan, text='Apply scan settings',
-                                           command=lambda: self.run(self.apply_scan))
-        self.apply_scan_button.grid(row=4, column=1, sticky='e', pady=(8, 0))
+        self.scan_combo.bind('<<ComboboxSelected>>', self.change_scan)
         self.scan_issue = tk.StringVar()
+        timing = ttk.LabelFrame(scan, text='Scan timing and talkback', padding=8)
+        timing.grid(row=4, column=0, columnspan=2, sticky='ew', pady=(10, 0))
+        self.scan_wait = tk.StringVar(), tk.StringVar()
+        self.scan_wait_entries = []
+        for column, (label, value) in enumerate(zip(('Hang time (s)', 'Priority sample (s)'), self.scan_wait)):
+            ttk.Label(timing, text=label).grid(row=0, column=column * 2, padx=(0, 5))
+            entry = ttk.Entry(timing, width=8, textvariable=value)
+            entry.grid(row=0, column=column * 2 + 1, padx=(0, 14))
+            self.bind_commit(entry, self.apply_scan_timing)
+            self.scan_wait_entries.append(entry)
+        self.scan_features = tk.BooleanVar(), tk.BooleanVar(), tk.BooleanVar()
+        self.scan_feature_widgets = []
+        for column, (label, value) in enumerate(zip(('Talkback', 'Active channel tone', 'Priority channel tone'),
+                                                    self.scan_features)):
+            toggle = ttk.Checkbutton(timing, text=label, variable=value,
+                                     command=lambda: self.update_settings(self.apply_scan_timing))
+            toggle.grid(row=1, column=column, columnspan=1, sticky='w', pady=(6, 0))
+            self.scan_feature_widgets.append(toggle)
         ttk.Label(scan, textvariable=self.scan_issue, wraplength=340).grid(row=5, column=0, columnspan=2, sticky='w')
-        buttons = ttk.LabelFrame(page, text='Programmable buttons', padding=10)
-        buttons.grid(row=0, column=1, sticky='new')
+        buttons = ttk.Frame(self.tabs, padding=14)
+        self.tabs.add(buttons, text='Buttons')
         self.buttons = []
         for index, letter in enumerate('ABC'):
             ttk.Label(buttons, text=f'Button {letter}').grid(row=index, column=0, sticky='w', padx=(0, 8), pady=5)
             combo = ttk.Combobox(buttons, width=20)
             combo.grid(row=index, column=1, sticky='ew', pady=5)
+            combo.bind('<<ComboboxSelected>>', lambda event: self.update_settings(self.apply_buttons))
             self.buttons.append(combo)
-        self.apply_button_assignments = ttk.Button(buttons, text='Apply button assignments',
-                                                   command=lambda: self.run(self.apply_buttons))
-        self.apply_button_assignments.grid(row=3, column=1, sticky='e', pady=(8, 0))
+        ttk.Label(buttons, text='Scan button behavior is configured on the Scan tab.').grid(
+            row=3, column=0, columnspan=2, sticky='w', pady=(12, 0))
 
     def refresh_radio_settings(self):
         settings = None
@@ -235,15 +322,20 @@ class Studio:
                 settings = self.mobile.scan_settings()
             except ValueError as exc:
                 self.scan_issue.set(str(exc))
-        self.scan_list.configure(state='normal')
-        self.scan_list.delete(0, 'end')
         labels = ['None']
         if settings is not None:
             labels.extend(f'{row.number:02d}  {row.alias or mhz(row.rx_hz)}'
                           for row in self.mobile.rows())
-            self.scan_list.insert('end', *labels[1:])
-            for number in settings.members:
-                self.scan_list.selection_set(number - 1)
+        for number, (toggle, value) in enumerate(self.scan_list, 1):
+            if number < len(labels):
+                toggle.grid()
+                pinned = number == settings.priority
+                toggle.configure(text=labels[number] + (' · Priority' if pinned else ''),
+                                 state='disabled' if pinned or self.busy else 'normal')
+                value.set(pinned or number in settings.members)
+            else:
+                toggle.grid_remove()
+                value.set(False)
         self.priority_combo.configure(values=labels)
         self.scan_priority.set(labels[settings.priority or 0] if settings else '')
         self.dual_priority.set(settings is not None and settings.dual)
@@ -251,8 +343,14 @@ class Studio:
         enabled = settings is not None and not self.busy
         for combo in (self.priority_combo, self.scan_combo):
             combo.configure(state='readonly' if enabled else 'disabled')
-        for widget in (self.scan_list, self.apply_scan_button, self.dual_toggle):
-            widget.configure(state='normal' if enabled else 'disabled')
+        self.dual_toggle.configure(state='normal' if enabled and settings.priority else 'disabled')
+        timing = self.mobile.scan_timing() if settings else None
+        for index, (entry, variable) in enumerate(zip(self.scan_wait_entries, self.scan_wait)):
+            variable.set(time_text((timing.hang, timing.sample)[index]) if timing else '')
+            entry.configure(state='normal' if enabled and (index == 0 or settings.priority) else 'disabled')
+        for index, (toggle, variable) in enumerate(zip(self.scan_feature_widgets, self.scan_features)):
+            variable.set((timing.talkback, timing.active_tone, timing.priority_tone)[index] if timing else False)
+            toggle.configure(state='normal' if enabled and (index < 2 or settings.priority) else 'disabled')
         codes = self.mobile.button_codes() if self.mobile else (None,) * 3
         for combo, code in zip(self.buttons, codes):
             options = list(BUTTON_FUNCTIONS.values())
@@ -260,15 +358,46 @@ class Studio:
                 options.append(button_name(code))
             combo.configure(values=options, state='readonly' if self.mobile and not self.busy else 'disabled')
             combo.set(button_name(code) if code is not None else '')
-        self.apply_button_assignments.configure(state='normal' if self.mobile and not self.busy else 'disabled')
+
+    def update_settings(self, change):
+        if self.busy:
+            return
+        try:
+            change()
+        except (ValueError, OSError) as exc:
+            self.refresh(self.selected())
+            self.status.set(str(exc))
+
+    def change_scan(self, event=None):
+        self.update_settings(self.apply_scan)
 
     def apply_scan(self):
         self.require_mobile()
-        members = tuple(index + 1 for index in self.scan_list.curselection())
+        previous = self.mobile.scan_settings()
         priority = self.priority_combo.current() or None
-        self.mobile.set_scan(ScanSettings(members, priority, self.scan_button.get(), self.dual_priority.get()))
+        members = tuple(number for number, (_, value) in enumerate(self.scan_list, 1)
+                        if value.get() and number != previous.priority)
+        self.mobile.set_scan(ScanSettings(members, priority, self.scan_button.get(),
+                                          self.dual_priority.get() and priority is not None))
         self.refresh(self.selected())
         self.status.set('Scan settings updated in Studio.')
+
+    def bind_commit(self, entry, action):
+        for sequence in ('<Return>', '<FocusOut>'):
+            entry.bind(sequence, lambda event: self.update_settings(action)
+                       if entry.cget('state') != 'disabled' else None)
+
+    def apply_scan_timing(self):
+        self.require_mobile()
+        prior = self.mobile.scan_timing()
+        hang, sample = (variable.get() for variable in self.scan_wait)
+        timing = ScanTiming(time_ticks(hang), time_ticks(sample) if sample else None,
+                            *(item.get() for item in self.scan_features))
+        if timing == prior:
+            return
+        self.mobile.set_scan_timing(timing)
+        self.refresh(self.selected())
+        self.status.set('Scan timing updated in Studio.')
 
     def apply_buttons(self):
         self.require_mobile()
@@ -281,20 +410,148 @@ class Studio:
     def make_accessories(self):
         page = ttk.Frame(self.tabs, padding=16)
         self.tabs.add(page, text='Accessories')
-        self.accessory = {}
-        self.accessory_widgets = []
-        for row, (label, options) in enumerate((
-                ('Pin 8 · Active low', COS_OPTIONS), ('RX audio output', AUDIO_OPTIONS))):
-            ttk.Label(page, text=label).grid(row=row, column=0, sticky='w', padx=(0, 16), pady=7)
-            value = tk.StringVar()
-            combo = ttk.Combobox(page, textvariable=value, values=tuple(options), width=32,
-                                 state='readonly')
-            combo.grid(row=row, column=1, sticky='ew', pady=7)
-            self.accessory[label] = value
-            self.accessory_widgets.append(combo)
-        self.apply_accessory = ttk.Button(page, text='Apply accessory settings',
-                                          command=lambda: self.run(self.apply_accessories))
-        self.apply_accessory.grid(row=2, column=1, sticky='w', pady=12)
+        ttk.Label(page, text='Accessory package').grid(row=0, column=0, sticky='w', padx=(0, 12), pady=4)
+        self.package_combo = ttk.Combobox(page, values=tuple(PACKAGE_CODES), width=26)
+        self.package_combo.grid(row=0, column=1, sticky='w', pady=4)
+        self.package_combo.bind('<<ComboboxSelected>>', lambda event: self.update_settings(self.apply_package))
+        self.custom_mode = tk.StringVar()
+        ttk.Label(page, textvariable=self.custom_mode).grid(row=0, column=2, sticky='w', padx=(12, 0))
+        ttk.Label(page, text='RX audio output').grid(row=1, column=0, sticky='w', pady=4)
+        self.rx_audio_combo = ttk.Combobox(page, values=AUDIO_OPTIONS, width=26)
+        self.rx_audio_combo.grid(row=1, column=1, sticky='w', pady=4)
+        self.rx_audio_combo.bind('<<ComboboxSelected>>', lambda event: self.update_settings(self.apply_rx_audio))
+        self.accessory_delay = tk.StringVar()
+        ttk.Label(page, text='Power-up delay (s)').grid(row=2, column=0, sticky='w', pady=7)
+        self.delay_entry = ttk.Entry(page, width=12, textvariable=self.accessory_delay)
+        self.delay_entry.grid(row=2, column=1, sticky='w', pady=7)
+        self.bind_commit(self.delay_entry, self.apply_accessory_audio)
+        self.accessory_options = tk.BooleanVar(), tk.BooleanVar()
+        self.accessory_toggles = []
+        for column, (label, variable) in enumerate(zip(('External microphone audio', 'TX flat audio after limiter'),
+                                                       self.accessory_options), 1):
+            widget = ttk.Checkbutton(page, text=label, variable=variable,
+                                     command=lambda: self.update_settings(self.apply_accessory_audio))
+            widget.grid(row=3, column=column, sticky='w', pady=6, padx=(0, 6))
+            self.accessory_toggles.append(widget)
+        pin_table = ttk.LabelFrame(page, text='Accessory connector pins', padding=8)
+        pin_table.grid(row=4, column=0, columnspan=3, sticky='ew', pady=(10, 0))
+        self.pin_widgets = {}
+        for column, label in enumerate(('Pin', 'Direction', 'Function', 'Debounce', 'Active level')):
+            ttk.Label(pin_table, text=label).grid(row=0, column=column, sticky='w', padx=(0, 6))
+        for row, number in enumerate(PINS, 1):
+            ttk.Label(pin_table, text=str(number)).grid(row=row, column=0, sticky='w', padx=(0, 6))
+            direction = ttk.Combobox(pin_table, values=directions(number), width=9)
+            function = ttk.Combobox(pin_table, width=27)
+            debounce = ttk.Combobox(pin_table, values=('Off', 'On'), width=8)
+            level = ttk.Combobox(pin_table, values=('Low', 'High'), width=8)
+            for column, widget in enumerate((direction, function, debounce, level), 1):
+                widget.grid(row=row, column=column, padx=(0, 8), pady=2, sticky='ew')
+                widget.bind('<<ComboboxSelected>>', lambda event, pin=number, change_direction=column == 1:
+                            self.update_settings(lambda: self.apply_pin(pin, change_direction)))
+            self.pin_widgets[number] = direction, function, debounce, level
+
+    def refresh_accessories(self):
+        enabled = self.mobile is not None and not self.busy
+        mode = accessory_mode(self.mobile.data) if self.mobile else None
+        self.package_combo.set((mode or 'Unknown') if self.mobile else '')
+        self.package_combo.configure(state='readonly' if enabled else 'disabled')
+        self.custom_mode.set('Custom pin assignments' if self.mobile and self.mobile.data[0x52] & 0x80 else '')
+        self.rx_audio_combo.set(AUDIO_OPTIONS[bool(self.mobile.data[0x46] & 2)] if self.mobile else '')
+        self.rx_audio_combo.configure(state='readonly' if enabled else 'disabled')
+        audio = self.mobile.accessory_audio() if self.mobile else None
+        self.accessory_delay.set(time_text(audio.delay) if audio else '')
+        self.delay_entry.configure(state='normal' if enabled else 'disabled')
+        for index, (toggle, variable) in enumerate(zip(self.accessory_toggles, self.accessory_options)):
+            variable.set((audio.external_mic, audio.post_limiter)[index] if audio else False)
+            toggle.configure(state='normal' if enabled else 'disabled')
+        pins = read_pins(self.mobile.data) if self.mobile else {}
+        for number, (direction, function, debounce, level) in self.pin_widgets.items():
+            settings = pins.get(number)
+            direction.set(settings.direction if settings else '')
+            function.set(settings.function if settings else '')
+            debounce.set(('On' if settings.debounce else 'Off') if settings else '')
+            level.set(('High' if settings.high else 'Low') if settings else '')
+            pin_enabled = enabled and mode is not None
+            direction.configure(state='readonly' if pin_enabled and len(directions(number)) > 1 else 'disabled')
+            function.configure(values=functions(settings.direction) if settings else (),
+                               state='readonly' if pin_enabled else 'disabled')
+            debounce.configure(state='readonly' if pin_enabled and settings.direction == 'Input' else 'disabled')
+            level.configure(state='readonly' if pin_enabled else 'disabled')
+
+    def apply_package(self):
+        self.require_mobile()
+        mode = self.package_combo.get()
+        store_pins(self.mobile.data, mode, package_pins(mode))
+        self.refresh(self.selected())
+        self.status.set(f'Loaded {mode} accessory defaults.')
+
+    def apply_pin(self, number, change_direction):
+        self.require_mobile()
+        direction, function, debounce, level = (widget.get() for widget in self.pin_widgets[number])
+        pins = read_pins(self.mobile.data)
+        pins[number] = PinSetting(direction, 'Unassigned' if change_direction else function,
+                                  not change_direction and direction == 'Input' and debounce == 'On', level == 'High')
+        store_pins(self.mobile.data, accessory_mode(self.mobile.data), pins)
+        self.refresh(self.selected())
+        self.status.set(f'Pin {number} updated in Studio.')
+
+    def apply_rx_audio(self):
+        self.require_mobile()
+        set_rx_audio(self.mobile.data, self.rx_audio_combo.current() == 1)
+        self.refresh(self.selected())
+        self.status.set('RX audio output updated in Studio.')
+
+    def apply_accessory_audio(self):
+        self.require_mobile()
+        settings = AccessoryAudio(time_ticks(self.accessory_delay.get()), *(v.get() for v in self.accessory_options))
+        if settings != self.mobile.accessory_audio():
+            self.mobile.set_accessory_audio(settings)
+            self.refresh(self.selected())
+            self.status.set('Accessory audio settings updated in Studio.')
+
+    def make_general(self):
+        page = ttk.Frame(self.tabs, padding=16)
+        self.tabs.add(page, text='General')
+        self.identity = tk.StringVar()
+        ttk.Label(page, textvariable=self.identity, font=('TkDefaultFont', 11, 'bold')).grid(
+            row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))
+        self.timeout = tk.StringVar()
+        ttk.Label(page, text='Time-out timer (s, 0 disables)').grid(row=1, column=0, sticky='w', padx=(0, 8))
+        self.timeout_entry = ttk.Entry(page, textvariable=self.timeout, width=10)
+        self.timeout_entry.grid(row=1, column=1, sticky='w')
+        self.bind_commit(self.timeout_entry, self.apply_general)
+        self.general_options = tuple(tk.BooleanVar() for _ in range(5))
+        self.general_widgets = []
+        for row, (label, variable) in enumerate(zip(('Time-out rekey delay', 'AND/STD unmute and mute',
+                'Talkaround carrier squelch', 'Amber display', 'Enable handset'), self.general_options), 2):
+            widget = ttk.Checkbutton(page, text=label, variable=variable,
+                                     command=lambda: self.update_settings(self.apply_general))
+            widget.grid(row=row, column=0, sticky='w', pady=(7, 0))
+            self.general_widgets.append(widget)
+
+    def refresh_general(self):
+        settings = self.mobile.general_settings() if self.mobile else None
+        enabled = settings is not None and not self.busy
+        serial = self.mobile.data[:10].decode('ascii', 'replace') if self.mobile else ''
+        self.identity.set(f'{MODEL}   ·   Serial {serial}   ·   VHF' if settings else '')
+        self.timeout.set(str(settings.timeout) if settings else '')
+        self.timeout_entry.configure(state='normal' if enabled else 'disabled')
+        for index, (widget, variable, field) in enumerate(zip(self.general_widgets, self.general_options,
+                ('rekey_delay', 'standard_mute', 'talkaround_csq', 'amber_display', 'handset'))):
+            variable.set(getattr(settings, field) if settings else False)
+            widget.configure(state='normal' if enabled and (index != 2 or self.mobile.talk_enabled) else 'disabled')
+
+    def apply_general(self):
+        self.require_mobile()
+        try:
+            timeout = int(self.timeout.get())
+        except ValueError:
+            raise ValueError('Enter a time-out timer from 0 to 255 seconds.') from None
+        settings = GeneralSettings(timeout, *(option.get() for option in self.general_options))
+        if settings != self.mobile.general_settings():
+            self.mobile.set_general(settings)
+            self.refresh(self.selected())
+            self.status.set('General radio settings updated in Studio.')
 
     def make_menus(self):
         bar = tk.Menu(self.root)
@@ -344,6 +601,7 @@ class Studio:
 
     def select_row(self, event=None):
         number = self.selected()
+        self.quick_number = number
         channel = self.mobile.channel(number) if number and self.mobile else None
         self.inputs['Alias'].set(channel.alias if channel else '')
         self.inputs['RX (MHz)'].set(mhz(channel.rx_hz) if channel else '')
@@ -358,19 +616,170 @@ class Studio:
 
     def focus_cell(self, event):
         row = self.table.identify_row(event.y)
-        number = self.table.identify_column(event.x)
-        fields = {'#2': 'Alias', '#3': 'RX (MHz)', '#4': 'TX (MHz)',
-                  '#5': 'RX tone', '#6': 'TX tone'}
-        if row and number in fields and self.mobile and not self.busy:
+        column = self.table.identify_column(event.x)
+        if not row or not column or not self.mobile or self.busy:
+            return
+        index = int(column[1:]) - 2
+        if not 0 <= index < 7:
             self.table.selection_set(row)
-            self.select_row()
-            entry = self.entries[fields[number]]
-            entry.focus_set()
-            entry.selection_range(0, 'end')
+            self.run(self.open_channel)
+            return 'break'
+        field = ROW_FIELDS[index]
+        self.close_cell_editor()
+        x, y, width, height = self.table.bbox(row, column)
+        editor = self.make_field(self.table, field, channel_text(self.mobile.channel(int(row)), field))
+        self.cell_editor = editor
+        editor.place(x=x, y=y, width=width, height=height)
+        editor.focus_set()
+        editor.selection_range(0, 'end')
+
+        def commit(event=None):
+            if self.cell_editor is editor:
+                text = editor.get()
+                self.close_cell_editor()
+                self.update_settings(lambda: self.apply_cells(((int(row), {field: text}),)))
+            return 'break'
+
+        editor.bind('<Return>', commit)
+        editor.bind('<<ComboboxSelected>>', commit)
+        editor.bind('<Escape>', lambda event: self.close_cell_editor())
+        if not isinstance(editor, ttk.Combobox):
+            editor.bind('<FocusOut>', commit)
+        return 'break'
+
+    def close_cell_editor(self):
+        if self.cell_editor is not None:
+            editor, self.cell_editor = self.cell_editor, None
+            editor.destroy()
+
+    def make_field(self, parent, field, value):
+        if field in ROW_CHOICES:
+            widget = ttk.Combobox(parent, values=ROW_CHOICES[field],
+                                  state='normal' if field.endswith('_tone') else 'readonly')
+            widget.set(value)
+        else:
+            widget = ttk.Entry(parent)
+            widget.insert(0, value)
+        return widget
+
+    def apply_cells(self, changes):
+        self.require_mobile()
+        candidate = MobileCodeplug(Archive.load(self.mobile.export()))
+        for number, values in changes:
+            candidate.set_channel(number, experimental_rx=self.experimental.get(),
+                                  **{field: channel_value(field, value) for field, value in values.items()})
+        self.mobile.data[:] = candidate.data
+        self.refresh(self.selected())
+        self.status.set(f'Updated {len(changes)} channel(s).')
+
+    def channel_dialog(self, title):
+        window = tk.Toplevel(self.root)
+        window.title(title)
+        window.transient(self.root)
+        window.grab_set()
+        frame = ttk.Frame(window, padding=15)
+        frame.pack(fill='both', expand=True)
+        frame.columnconfigure(1, weight=1)
+        ttk.Button(frame, text='Cancel', command=window.destroy).grid(row=len(ROW_FIELDS) + 2, column=0,
+                                                                    sticky='w', pady=(12, 0))
+        window.bind('<Escape>', lambda event: window.destroy())
+        return window, frame
+
+    def finish_channel_dialog(self, window, frame, changes):
+        warning = tk.StringVar()
+        ttk.Label(frame, textvariable=warning, wraplength=360).grid(row=len(ROW_FIELDS) + 1, column=0,
+                                                                  columnspan=2, sticky='w')
+
+        def accept():
+            try:
+                self.apply_cells(changes())
+            except ValueError as exc:
+                warning.set(str(exc))
+            else:
+                window.destroy()
+
+        ttk.Button(frame, text='Done', command=accept).grid(row=len(ROW_FIELDS) + 2, column=1,
+                                                           sticky='e', pady=(12, 0))
+
+    def open_channel(self):
+        self.require_mobile()
+        number = self.selected()
+        if number is None:
+            return
+        channel = self.mobile.channel(number)
+        window, frame = self.channel_dialog(f'Channel {number}')
+        editors = {}
+        for row, (field, text) in enumerate(zip(ROW_FIELDS, ROW_LABELS)):
+            ttk.Label(frame, text=text).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=4)
+            editor = self.make_field(frame, field, channel_text(channel, field))
+            editor.grid(row=row, column=1, sticky='ew', pady=4)
+            editors[field] = editor
+        ttk.Label(frame, text='Leave TX frequency blank for receive-only operation.').grid(
+            row=len(ROW_FIELDS), column=0, columnspan=2, sticky='w', pady=(8, 4))
+        self.finish_channel_dialog(window, frame, lambda: ((number, {field: editor.get()
+                                                                    for field, editor in editors.items()}),))
+
+    def bulk_edit(self):
+        selected = tuple(map(int, self.table.selection()))
+        if len(selected) < 2:
+            return
+        window, frame = self.channel_dialog(f'Edit {len(selected)} channels')
+        field = ttk.Combobox(frame, values=ROW_LABELS, state='readonly')
+        field.grid(row=0, column=0, padx=(0, 8))
+        field.current(5)
+        cell = self.make_field(frame, 'bandwidth', 'Wide')
+        cell.grid(row=0, column=1, sticky='ew')
+
+        def select(event):
+            nonlocal cell
+            key = ROW_FIELDS[field.current()]
+            cell.destroy()
+            cell = self.make_field(frame, key, channel_text(self.mobile.channel(selected[0]), key))
+            cell.grid(row=0, column=1, sticky='ew')
+
+        field.bind('<<ComboboxSelected>>', select)
+        self.finish_channel_dialog(window, frame, lambda: tuple((row, {ROW_FIELDS[field.current()]: cell.get()})
+                                                                 for row in selected))
+
+    def channel_clipboard(self, action):
+        self.update_settings(action)
+        return 'break'
+
+    def copy_rows(self):
+        self.require_mobile()
+        rows = sorted(map(int, self.table.selection()))
+        if not rows:
+            return
+        output = io.StringIO(newline='')
+        writer = csv.writer(output, delimiter='\t')
+        writer.writerow(ROW_LABELS)
+        for number in rows:
+            channel = self.mobile.channel(number)
+            writer.writerow([channel_text(channel, field) for field in ROW_FIELDS])
+        self.root.clipboard_clear()
+        self.root.clipboard_append(output.getvalue())
+        self.status.set(f'Copied {len(rows)} channel(s).')
+
+    def paste_rows(self):
+        self.require_mobile()
+        number = self.selected()
+        if number is None:
+            return
+        try:
+            text = self.root.clipboard_get()
+        except tk.TclError:
+            raise ValueError('The clipboard contains no text.') from None
+        rows = list(csv.reader(io.StringIO(text, newline=''), delimiter='\t'))
+        if not rows or tuple(rows.pop(0)) != ROW_LABELS or not rows:
+            raise ValueError('Paste channel rows copied from Studio or use CSV import.')
+        if number + len(rows) - 1 > self.mobile.count or any(len(row) != len(ROW_FIELDS) for row in rows):
+            raise ValueError('Pasted rows must fit the current channel list and match its columns.')
+        self.apply_cells(tuple((number + index, dict(zip(ROW_FIELDS, row))) for index, row in enumerate(rows)))
 
     def selected(self):
         selection = self.table.selection()
-        return int(selection[0]) if selection else None
+        focus = self.table.focus()
+        return int(focus if focus in selection else selection[0]) if selection else None
 
     def update_editor(self):
         enabled = bool(self.mobile and self.selected() and not self.busy)
@@ -379,7 +788,7 @@ class Studio:
                              (name != 'TX (MHz)' or not self.rx_only.get()) else 'disabled')
         for editor in self.radio_editors:
             editor.configure(state='readonly' if enabled else 'disabled')
-        for button in (self.apply_button, self.receive_toggle, self.experimental_toggle, self.lockout_toggle):
+        for button in (self.receive_toggle, self.experimental_toggle, self.lockout_toggle):
             button.configure(state='normal' if enabled else 'disabled')
         selected = self.selected()
         count = self.mobile.count if self.mobile else 0
@@ -387,11 +796,13 @@ class Studio:
             'Insert below': count < MAX_DRAFT_CHANNELS, 'Duplicate': count < MAX_DRAFT_CHANNELS,
             'Delete': count > 1, 'Move up': selected is not None and selected > 1,
             'Move down': selected is not None and selected < count,
+            'Edit channel…': selected is not None, 'Bulk edit…': len(self.table.selection()) > 1,
         }
         for label, button in self.channel_actions.items():
             button.configure(state='normal' if enabled and available[label] else 'disabled')
 
     def refresh(self, selected=None):
+        self.close_cell_editor()
         self.table.delete(*self.table.get_children())
         if self.mobile:
             for row in self.mobile.rows():
@@ -401,31 +812,28 @@ class Studio:
                           'Receive only' if row.tx_hz is None else 'RX/TX')
                 self.table.insert('', 'end', iid=str(row.number), values=values,
                                   tags=('alternate',) if row.number % 2 == 0 else ())
-            try:
-                settings = accessory_settings(self.mobile.data)
-            except ValueError:
-                settings = (None, None)
-            for name, options, setting in zip(self.accessory, (COS_OPTIONS, AUDIO_OPTIONS), settings):
-                self.accessory[name].set(next((label for label, code in options.items()
-                                               if code == setting), 'Unsupported'))
             target = self.save_path or self.path
             source = target.name if target else 'Untitled copy'
             self.summary.set(f'{source}   ·   {MODEL}   ·   VHF 150–174 MHz   ·   '
                              f'{self.mobile.count} programmed channels')
         elif self.archive:
+            for number, receive, transmit in self.uhf_preview:
+                self.table.insert('', 'end', iid=str(number), values=(number, '', mhz(receive), mhz(transmit),
+                                                                      '', '', '', '', 'Read only'))
+            band = f'{self.archive.band_hint}   ·   ' if self.archive.band_hint else ''
             self.summary.set(f'{self.path.name}   ·   {self.archive.model or "Unidentified"}   ·   '
-                             'Read-only archive')
+                             f'{band}Read-only archive')
             if self.layout_issue:
                 self.status.set(self.layout_issue)
-        for combo in self.accessory_widgets:
-            combo.configure(state='readonly' if self.mobile and not self.busy else 'disabled')
-        self.apply_accessory.configure(state='normal' if self.mobile and not self.busy else 'disabled')
+        self.refresh_accessories()
+        self.refresh_general()
         self.refresh_radio_settings()
         for button, needs_document in self.toolbar.values():
             button.configure(state='normal' if not self.busy and
                              (not needs_document or self.mobile) else 'disabled')
         if self.table.exists(str(selected)):
             self.table.selection_set(str(selected))
+            self.table.focus(str(selected))
             self.table.see(str(selected))
         self.select_row()
         self.root.title(f'{"• " if self.dirty() else ""}{TITLE}')
@@ -441,56 +849,57 @@ class Studio:
             return
         if action == 'Insert below':
             selected = self.mobile.insert_channel(number + 1, number)
+            self.layout.append(('insert', number + 1, number))
         elif action == 'Duplicate':
             selected = self.mobile.duplicate_channel(number)
+            self.layout.append(('duplicate', number))
         elif action == 'Delete':
             selected = self.mobile.delete_channel(number)
+            self.layout.append(('delete', number))
         else:
             selected = self.mobile.move_channel(number, number - 1 if action == 'Move up' else number + 1)
+            self.layout.append(('move', number, selected))
         self.refresh(selected)
-        self.status.set('Channel layout updated. Count changes can be saved as archive drafts.')
+        self.status.set('Channel layout updated in Studio.')
 
-    def apply_row(self):
-        self.require_mobile()
-        selected = self.selected()
-        if selected is None:
+    def quick_change(self, field, text):
+        if not self.quick_number or not self.mobile:
             return
-        entered = self.inputs['RX (MHz)'].get()
-        if any(character in '!@#$%^&*()' for character in entered):
-            receive, _ = rss_frequency_entry(entered)
-        else:
-            receive = mhz_to_hz(entered)
-        self.mobile.set_channel(
-            selected, alias=self.inputs['Alias'].get(), rx_hz=receive,
-            experimental_rx=self.experimental.get(),
-            tx_hz=None if self.rx_only.get() else mhz_to_hz(self.inputs['TX (MHz)'].get()),
-            rx_tone=self.inputs['RX tone'].get(), tx_tone=self.inputs['TX tone'].get(),
-            bandwidth=self.bandwidth.get(), power=self.power.get(), busy_lockout=self.busy_lockout.get(),
-        )
-        self.refresh(selected)
-        self.status.set(f'Channel {selected} updated in Studio.')
+        channel = self.mobile.channel(self.quick_number)
+        value = channel_value(field, text)
+        if value != getattr(channel, field):
+            self.mobile.set_channel(self.quick_number, experimental_rx=self.experimental.get(), **{field: value})
+            self.refresh(self.selected())
+            self.status.set(f'Channel {channel.number} updated in Studio.')
 
-    def apply_accessories(self):
-        self.require_mobile()
-        apply_accessories(self.mobile.data, COS_OPTIONS.get(self.accessory['Pin 8 · Active low'].get()),
-                          AUDIO_OPTIONS.get(self.accessory['RX audio output'].get()))
-        self.refresh(self.selected())
-        self.status.set('Accessory settings updated in Studio.')
+    def quick_receive_only(self):
+        if not self.quick_number or not self.mobile:
+            return
+        channel = self.mobile.channel(self.quick_number)
+        if not self.rx_only.get() and channel.experimental_rx:
+            raise ValueError('Experimental channels must remain receive-only.')
+        self.quick_change('tx_hz', '' if self.rx_only.get() else mhz(channel.rx_hz))
 
     def open_path(self, path, *, new=False):
         self.open_codeplug(path, path.read_bytes(), new=new)
 
     def open_codeplug(self, path, data, *, new=False, live=False):
         archive = Archive.load(data)
+        preview = ()
         try:
             mobile, issue = open_mobile(archive), ''
+            if mobile is None:
+                preview = preview_uhf_mobile(archive)
         except ValueError as exc:
             mobile, issue = None, str(exc)
         if new and mobile is None:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
+        self.uhf_preview = preview
         self.radio_baseline = archive.baseline
         self.live_session = live
+        self.layout.clear()
+        self.saved_layout = ()
         self.layout_issue = issue
         self.experimental.set(False)
         self.allow_reorder.set(False)
@@ -535,6 +944,7 @@ class Studio:
             raise ValueError('Use .bin for native backups and .arc or .450 for encrypted archives.')
         atomic_save(path, self.mobile.export())
         self.saved = bytes(self.archive.data)
+        self.saved_layout = tuple(self.layout)
         self.save_path = path
         self.refresh(self.selected())
         self.status.set(f'Saved {path.name}')
@@ -558,6 +968,7 @@ class Studio:
         if self.archive and self.dirty() and self.discard_ok():
             self.archive.data[:] = self.saved or self.archive.baseline
             self.saved = bytes(self.archive.data)
+            self.layout[:] = self.saved_layout
             self.refresh(self.selected())
             self.status.set('Reverted to last save.')
 
@@ -676,9 +1087,6 @@ class Studio:
         if not self.discard_ok():
             return
         device = self.port or native_write.choose_port()
-        if not messagebox.askokcancel('Read radio', f'Power-cycle the radio on {device} before starting.',
-                                      parent=self.root):
-            return
 
         def worker(confirm):
             with native_write.open_port(device) as port:
@@ -699,10 +1107,11 @@ class Studio:
         experimental = self.experimental.get()
         allow_reorder = self.allow_reorder.get()
         live_session = self.live_session
+        layout = tuple(self.layout)
 
         def worker(confirm):
             plan = prepare_write(device, baseline, edited, Path.home(), require_current=live_session,
-                                 experimental_rx=experimental, allow_reorder=allow_reorder)
+                                 experimental_rx=experimental, allow_reorder=allow_reorder, layout=layout)
             if not plan.changes:
                 report('Radio already has the requested configuration.')
                 return None
@@ -712,6 +1121,8 @@ class Studio:
             if verified_target is not None:
                 self.radio_baseline = verified_target
                 self.live_session = True
+                self.layout.clear()
+                self.saved_layout = ()
                 self.mobile.data[:len(verified_target)] = verified_target
                 self.status.set('Complete. All 640 bytes verified.')
             else:
@@ -725,9 +1136,8 @@ class Studio:
         self.update_editor()
         for button, _ in self.toolbar.values():
             button.configure(state='disabled')
-        for combo in self.accessory_widgets:
-            combo.configure(state='disabled')
-        self.apply_accessory.configure(state='disabled')
+        self.refresh_accessories()
+        self.refresh_general()
         self.refresh_radio_settings()
         window = tk.Toplevel(self.root)
         window.title(title)
@@ -798,13 +1208,8 @@ class Studio:
                             log_line(change)
                         response.put(self.review_write(window, plan))
                     else:
-                        messagebox.showinfo(
-                            'Independent readback',
-                            'After the radio restarts, select OK to verify every codeplug byte. '
-                            'If it has not restarted automatically, power-cycle it first.',
-                            parent=window,
-                        )
-                        response.put(True)
+                        log_line('Waiting seven seconds for the radio to restart before verification.')
+                        window.after(7000, lambda result=response: result.put(True))
                 else:
                     progress.stop()
                     self.busy = False
@@ -844,7 +1249,7 @@ class Studio:
         changes.pack(side='left', fill='both', expand=True)
         changes.insert('end', '\n'.join(plan.changes))
         changes.configure(state='disabled')
-        ttk.Label(frame, text='Confirm the same radio has restarted after the pre-write read.').pack(
+        ttk.Label(frame, text='Keep the same radio connected until independent verification finishes.').pack(
             anchor='w', pady=(10, 8))
         footer = ttk.Frame(frame)
         footer.pack(fill='x')

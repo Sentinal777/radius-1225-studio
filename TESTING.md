@@ -1,5 +1,19 @@
 # Testing Radius 1225 Studio
 
+## 0.7.0 VHF bench
+
+On December 1, 2026, five programming sessions used the VHF M1225 and the PL2303 cable. Each used a fresh backup, received all 37 block acknowledgments, and independently matched all 640 bytes after restart. Factory calibration and the protected footer matched the live baseline in each trial.
+
+| Session | Physical result |
+| --- | --- |
+| Native memory workflow | Read a raw codeplug, changed channel 1 alias in memory, wrote and verified it with no Motorola archive or manual save. |
+| Insert | Added an in-band receive-only twentieth channel. |
+| Delete | Removed the inserted channel and verified an exact return to the 19-channel baseline. |
+| Channel, timing and accessory options | Stored X-Pand, default display, 90-second time-out, display color, scan hang time, priority sampling, scan tones, accessory delay, external mic and limiter settings, Phone Patch package, and pin 4, 8 and 14 settings. |
+| Native restore | Reopened the earlier native backup, wrote it without an RSS archive, and independently verified the restored baseline. |
+
+The Tk smoke test also exercised direct in-memory programming with simulated serial I/O, multi-row copy/paste, native save and reopen, encrypted export, General, Scan and the pin table. The physical tests did not key the transmitter or measure RF performance.
+
 ## Automated and archive tests
 
 Run the suite from the repository directory.

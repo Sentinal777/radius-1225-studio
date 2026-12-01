@@ -16,7 +16,7 @@ The read engine performs initial acknowledgment, reads short diagnostics, and do
 
 The write engine uses the same preflight and timing as the v0.4 accessory write. It reads identity and diagnostic bytes at 1,200 baud, negotiates 9,600 baud, and sends the programmable range. RSS preserves codeplug bytes 0–57. The 582 bytes from offset 58 through 639 form 37 contiguous requests, with 16 bytes in each full block and 6 bytes in the last. Write bodies start with `00 59 LEN ADDR_H ADDR_L 00`. Each block and the closing command must be acknowledged.
 
-The preflight makes a separate native download and persists it before the decoder reconstructs and checks the intended bytes. After authorization, the transport rechecks identity and diagnostics. An independent session after the radio restarts must match the target across all 640 bytes. Five expanded writer tests used the observed automatic reboot and a seven-second settling interval. A failed command stops the sequence without writing the remaining blocks or attempting rollback.
+The preflight makes a separate native download and persists it before the decoder reconstructs and checks the intended bytes. The connected radio must match the session model and serial. For a live editing session it must match the loaded baseline byte for byte. For a saved file, the planner reconstructs the supported differences from the fresh live image and compares the complete result to the proposed data. After authorization, the transport rechecks identity and diagnostics. An independent session after restart must match all 640 bytes. Studio allows a seven-second settling interval in the GUI. A failed command stops the sequence without attempting rollback.
 
 ## Evidence
 

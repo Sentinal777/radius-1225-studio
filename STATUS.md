@@ -1,5 +1,13 @@
 # Radius 1225 Studio status
 
+## 0.7.0
+
+- Read, edit, write and independently verify now runs from memory. Existing native backups can be programmed on the matching radio without an original archive. Both paths were physically verified. A saved file is checked against a fresh live download, and protected or unsupported differences stop the write.
+- The VHF bench accepted a receive-only twentieth channel, then returned to the byte-identical 19-channel baseline. Live structural editing replays documented operations and remaps scan membership and priority within configured capacity.
+- Added general settings, scan timing and tones, X-Pand, channel display type, and the six-pin accessory editor. The bench verified selected fields from each area and then restored the configuration from the previous native backup.
+- The [RSS programming audit](FEATURE_PARITY.md) tracks discovered and remaining fields. Local/Distance mode, signalling and phone system tables, installed option-board behavior, other variant writers, and native Windows serial operation remain open. Two genuine UHF M1225 training layouts have a read-only frequency preview.
+- Native-to-RSS export validates encrypted output in Studio. Original RSS acceptance of generated archives awaits the XP research session. The hardware bench still has no RF source or antenna. Codeplug storage of the experimental frequencies remains the verified result.
+
 ## 0.6.0 bench development
 
 - The expanded VHF writer matched every byte after restart in six physical tests. The final test wrote channel spacing, power, busy channel lockout, scan membership and the A button, and removed the Talkaround table.

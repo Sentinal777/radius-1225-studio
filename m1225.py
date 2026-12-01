@@ -27,7 +27,7 @@ USED_LENGTH = 0x5c
 ALIAS_POINTER = 0x67
 TALK_POINTER = 0x69
 TALK_FLAG_OFFSET = 0x42
-TALK_FLAG = 0x04
+TALK_CSQ = 0x04
 CAPACITY_FLAG = 0x01
 BUTTON_OFFSETS = (0x3f, 0x40, 0x41)
 BUTTON_FUNCTIONS = {
@@ -38,6 +38,7 @@ SCAN_MASKS = (0x4d, 0x4c, 0x4b)
 SCAN_FLAGS = 0x49
 SCAN_BUTTON_CODE = 0x3e
 SCAN_SAMPLE = 0x47
+SCAN_HANG = 0x48
 SCAN_PRIORITY = 0x4f
 SCAN_SECONDARY = 0x4e
 SCAN_BUTTONS = ('Scan / Nuisance Delete', 'Programmable Scan / Nuisance Delete', 'Unassigned')
@@ -47,6 +48,10 @@ NO_ALIAS = ALIAS_INDEX_MASK
 UNSET: Final = object()
 RSS_ARCHIVE_MARKER = b'JKAS01'
 RSS_MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+UHF_TRAINING_HEADERS = {
+    'M44DGC90J2AA': bytes.fromhex('0c03310e1600'),
+    'M34DGC90E2AA': bytes.fromhex('110931111600'),
+}
 
 
 def in_band(hz):
@@ -72,25 +77,26 @@ def rss_frequency_entry(value):
     return frequency, experimental
 
 
-def decode_frequency(word, *, receive=False):
+def decode_frequency(word, *, receive=False, uhf=False):
     if word == RECEIVE_ONLY and not receive:
         return None
     first, second, third = word
     selector = first >> 6
     direction = bool(first & 0x08)
-    if selector == 3 or direction == receive:
+    if selector == 3 or (not uhf and direction == receive):
         raise ValueError('Unsupported synthesizer word.')
     reference = REFERENCES[selector]
     step = STEPS[(first >> 4) & 3]
     n = ((first & 7) << 7) | (second >> 1)
     b = ((second & 1) << 3) | (third >> 5)
     c = third & 31
-    prescaler = 8 if receive else 4
+    prescaler = 12 if uhf else 8 if receive else 4
     quotient = (33 - c) * prescaler + 16 - b - 6
     remainder = n * step
     if not 16 - prescaler <= b <= 15 or remainder >= reference:
         raise ValueError('Invalid synthesizer divider.')
-    return quotient * reference + remainder - (INTERMEDIATE_HZ if receive else 0)
+    intermediate = -INTERMEDIATE_HZ if uhf else INTERMEDIATE_HZ
+    return quotient * reference + remainder - (intermediate if receive else 0)
 
 
 def select_reference(oscillator, step):
@@ -165,6 +171,8 @@ class Channel:
     bandwidth: str
     power: str
     busy_lockout: bool
+    xpand: bool
+    display: str
 
     @property
     def experimental_rx(self):
@@ -177,6 +185,32 @@ class ScanSettings:
     priority: int | None
     button: str
     dual: bool = False
+
+
+@dataclass(frozen=True)
+class ScanTiming:
+    hang: int
+    sample: int | None
+    talkback: bool
+    active_tone: bool
+    priority_tone: bool
+
+
+@dataclass(frozen=True)
+class GeneralSettings:
+    timeout: int
+    rekey_delay: bool
+    standard_mute: bool
+    talkaround_csq: bool
+    amber_display: bool
+    handset: bool
+
+
+@dataclass(frozen=True)
+class AccessoryAudio:
+    delay: int
+    external_mic: bool
+    post_limiter: bool
 
 
 class MobileCodeplug:
@@ -216,7 +250,7 @@ class MobileCodeplug:
 
     @property
     def talk_enabled(self):
-        return bool(self.data[TALK_FLAG_OFFSET] & TALK_FLAG)
+        return self.data[TALK_POINTER:TALK_POINTER + 2] != b'\x00\x00'
 
     @property
     def capacity(self):
@@ -284,7 +318,8 @@ class MobileCodeplug:
                        decode_frequency(record[1:4], receive=True), decode_frequency(record[4:7]),
                        decode_tone(record, receive=True), decode_tone(record, receive=False),
                        'Narrow' if record[13] & 0x08 else 'Wide',
-                       'High' if record[11] & 0x80 else 'Low', bool(record[12] & 0x80))
+                       'High' if record[11] & 0x80 else 'Low', bool(record[12] & 0x80),
+                       bool(record[11] & 0x40), {0: 'Default', 0x40: 'Alias'}.get(record[0] & 0xc0, 'Unsupported'))
 
     def rows(self):
         return [self.channel(number) for number in range(1, self.count + 1)]
@@ -335,6 +370,57 @@ class MobileCodeplug:
             draft[0x6b] = -sum(draft[0x3a:0x6b]) & 255
             self.data[:] = draft
 
+    def scan_timing(self):
+        data = self.data
+        flags = data[SCAN_FLAGS]
+        sample = data[SCAN_SAMPLE]
+        return ScanTiming(data[SCAN_HANG], None if sample == 0xff else sample,
+                          bool(flags & 0x20), bool(flags & 0x02), bool(flags & 0x08))
+
+    def set_scan_timing(self, timing):
+        prior = self.scan_timing()
+        if timing == prior:
+            return
+        if timing.hang != prior.hang and not 6 <= timing.hang <= 254:
+            raise ValueError('Scan hang time must be within 0.100–4.191 seconds.')
+        if timing.sample != prior.sample:
+            if not self.scan_settings().priority or timing.sample is None or not 36 <= timing.sample <= 254:
+                raise ValueError('Priority sample time requires a priority channel and 0.600–4.191 seconds.')
+        flags = (0x20 * timing.talkback) | (0x02 * timing.active_tone) | (0x08 * timing.priority_tone)
+        self.data[SCAN_FLAGS] = (self.data[SCAN_FLAGS] & ~0x2a) | flags
+        self.data[SCAN_HANG] = timing.hang
+        self.data[SCAN_SAMPLE] = 0xff if timing.sample is None else timing.sample
+        self.data[0x6b] = -sum(self.data[0x3a:0x6b]) & 255
+
+    def general_settings(self):
+        flags = self.data[TALK_FLAG_OFFSET]
+        return GeneralSettings(self.data[0x43], bool(flags & 0x40), bool(flags & 0x20),
+                               bool(flags & TALK_CSQ), bool(flags & 0x08), bool(self.data[0x46] & 0x20))
+
+    def set_general(self, settings):
+        if not 0 <= settings.timeout <= 255:
+            raise ValueError('Time-out timer accepts 0–255 seconds. Zero disables the timer.')
+        if settings.talkaround_csq and not self.talk_enabled:
+            raise ValueError('Assign Talkaround to a button before enabling Talkaround carrier squelch.')
+        flags = ((0x40 * settings.rekey_delay) | (0x20 * settings.standard_mute)
+                 | (TALK_CSQ * settings.talkaround_csq) | (0x08 * settings.amber_display))
+        self.data[TALK_FLAG_OFFSET] = (self.data[TALK_FLAG_OFFSET] & ~0x6c) | flags
+        self.data[0x43] = settings.timeout
+        self.data[0x46] = (self.data[0x46] & ~0x20) | (0x20 * settings.handset)
+        self.data[0x6b] = -sum(self.data[0x3a:0x6b]) & 255
+
+    def accessory_audio(self):
+        flags = self.data[0x46]
+        return AccessoryAudio(self.data[0x53], bool(flags & 0x08), bool(flags & 0x01))
+
+    def set_accessory_audio(self, settings):
+        if settings.delay != self.data[0x53] and not 12 <= settings.delay <= 254:
+            raise ValueError('Accessory power-up delay must be within 0.200–4.200 seconds.')
+        flags = (0x08 * settings.external_mic) | settings.post_limiter
+        self.data[0x46] = (self.data[0x46] & ~0x09) | flags
+        self.data[0x53] = settings.delay
+        self.data[0x6b] = -sum(self.data[0x3a:0x6b]) & 255
+
     def button_codes(self):
         return tuple(self.data[offset] for offset in BUTTON_OFFSETS)
 
@@ -360,7 +446,7 @@ class MobileCodeplug:
 
     def set_channel(self, number, *, alias=UNSET, rx_hz=UNSET, tx_hz=UNSET,
                     rx_tone=UNSET, tx_tone=UNSET, bandwidth=UNSET, power=UNSET,
-                    busy_lockout=UNSET, experimental_rx=False):
+                    busy_lockout=UNSET, xpand=UNSET, display=UNSET, experimental_rx=False):
         original = self.channel(number)
         record = bytearray(self.archive.raw_record(number))
         if alias is not UNSET:
@@ -403,6 +489,14 @@ class MobileCodeplug:
             if type(busy_lockout) is not bool:
                 raise ValueError('Busy channel lockout must be on or off.')
             record[12] = (record[12] & ~0x80) | (0x80 if busy_lockout else 0)
+        if xpand is not UNSET:
+            if type(xpand) is not bool:
+                raise ValueError('X-Pand must be on or off.')
+            record[11] = (record[11] & ~0x40) | (0x40 if xpand else 0)
+        if display is not UNSET and display != original.display:
+            if display not in ('Default', 'Alias'):
+                raise ValueError('Select Default or Alias display.')
+            record[0] = (record[0] & ~0xc0) | (0x40 if display == 'Alias' else 0)
         alias_changed = alias is not UNSET and alias != original.alias
         if not alias_changed and record == self.archive.raw_record(number) and talk is None:
             return
@@ -488,7 +582,8 @@ class MobileCodeplug:
         raw[OFF:COPYRIGHT_OFFSET] = sections.ljust(storage, b'\xff')
         alias_offset = OFF + 3 + len(records)
         talk_offset = alias_offset + 3 + len(alias_bytes)
-        raw[TALK_FLAG_OFFSET] = (raw[TALK_FLAG_OFFSET] & ~TALK_FLAG) | (TALK_FLAG if with_talk else 0)
+        if self.talk_enabled != with_talk:
+            raw[TALK_FLAG_OFFSET] = (raw[TALK_FLAG_OFFSET] & ~TALK_CSQ) | (TALK_CSQ if with_talk else 0)
         if count > self.capacity:
             raw[TALK_FLAG_OFFSET] |= CAPACITY_FLAG
         for offset, value in ((USED_LENGTH, OFF + len(sections)),
@@ -582,3 +677,19 @@ def open_mobile(archive):
     if archive.model == MODEL or (archive.native and archive.data[10:16] == HEADER):
         return MobileCodeplug(archive)
     return None
+
+
+def preview_uhf_mobile(archive):
+    if (archive.stride != 15 or archive.model not in UHF_TRAINING_HEADERS
+            or archive.data[10:16] != UHF_TRAINING_HEADERS[archive.model]):
+        return ()
+    rows = []
+    for number in range(1, archive.count + 1):
+        record = archive.raw_record(number)
+        receive = decode_frequency(record[1:4], receive=True, uhf=True)
+        transmit = decode_frequency(record[4:7], uhf=True)
+        if not 400_000_000 <= receive <= 520_000_000 or (transmit is not None and
+                not 400_000_000 <= transmit <= 520_000_000):
+            raise ValueError('UHF frequency decode is outside the known inspection range.')
+        rows.append((number, receive, transmit))
+    return tuple(rows)

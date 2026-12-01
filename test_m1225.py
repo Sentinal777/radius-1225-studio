@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 from contextlib import contextmanager
+from dataclasses import replace
 import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from channel_csv import export_channels, import_channels
 from m1225 import (HEADER, MODEL, SCAN_BUTTONS, MobileCodeplug, ScanSettings, decode_frequency, encode_frequency,
                     rss_frequency_entry, tracking_filter)
+from m1225_accessories import (PinSetting, accessory_mode, package_pins, read_pins, store_pins)
 import native_read
 import native_write
 from programming import prepare_write, program, validated_changes
@@ -25,6 +27,7 @@ def fixture():
     raw[18] = header_crc(raw)
     raw[58:OFF] = bytes(OFF - 58)
     raw[0x42], raw[0x46], raw[0x52], raw[0x56] = 4, 8, 1, 0x80
+    raw[0x59] = 0xc0
     raw[0x3e] = 0x85
     raw[0x3f], raw[0x41] = 9, 8
     raw[0x47], raw[0x49], raw[0x4d], raw[0x4e], raw[0x4f] = 0x37, 0x50, 0x3e, 0xff, 1
@@ -252,7 +255,7 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(self.document.data[0x50:0x5c], original[0x50:0x5c])
         self.assertEqual(self.document.data[0x26b:], original[0x26b:])
         self.assertEqual(MobileCodeplug(Archive.load(self.document.export())).data, self.document.data)
-        with self.assertRaisesRegex(ValueError, 'Live layout changes'):
+        with self.assertRaisesRegex(ValueError, 'outside verified settings'):
             validated_changes(original, self.document.data, allow_accessories=True)
         self.document.archive.revert()
         self.assertEqual(self.document.count, 19)
@@ -334,6 +337,68 @@ class CodecTests(unittest.TestCase):
         document.set_scan(ScanSettings((2, 19), None, SCAN_BUTTONS[0]))
         self.assertEqual((document.data[0x47], document.data[0x4f]), (0xff, 0xff))
         self.assertTrue(validated_changes(original, document.data, allow_accessories=True))
+
+    def test_extended_options_are_masked_and_reconstructible(self):
+        document = self.document
+        original = bytes(document.data)
+        document.set_channel(1, display='Alias', xpand=True)
+        document.set_general(replace(document.general_settings(), timeout=90, talkaround_csq=False,
+                                     rekey_delay=True, standard_mute=True, amber_display=True, handset=True))
+        document.set_scan_timing(replace(document.scan_timing(), hang=121, sample=61, talkback=True,
+                                         active_tone=True, priority_tone=True))
+        document.set_accessory_audio(replace(document.accessory_audio(), delay=151, external_mic=False,
+                                             post_limiter=True))
+        self.assertTrue(document.talk_enabled)
+        self.assertEqual(document.data[0x42], 0x68)
+        self.assertEqual(document.data[0x43], 90)
+        self.assertEqual(document.data[0x46:0x4a], bytes((0x21, 61, 121, 0x7a)))
+        self.assertEqual(document.data[0x53], 151)
+        self.assertEqual(document.archive.raw_record(1)[0] & 0xc0, 0x40)
+        self.assertEqual(document.archive.raw_record(1)[11], 0xc0)
+        self.assertEqual(MobileCodeplug(Archive.load(document.export())).data, document.data)
+        planned = validated_changes(original, document.data, allow_accessories=True)
+        self.assertTrue(any('X-Pand' in item for item in planned))
+        self.assertTrue(any('Accessory power-up delay' in item for item in planned))
+
+    def test_accessory_packages_and_pin_edits_preserve_reserved_bits(self):
+        original = bytes(self.document.data)
+        self.assertEqual(read_pins(original), package_pins('General I/O'))
+        pins = package_pins('Phone Patch')
+        store_pins(self.document.data, 'Phone Patch', pins)
+        self.assertEqual(accessory_mode(self.document.data), 'Phone Patch')
+        self.assertEqual(self.document.data[0x52], 3)
+        self.assertEqual(self.document.data[0x56:0x59], b'\x82\x00\x83')
+        pins[6] = PinSetting('Input', 'I/O hook', True, True)
+        store_pins(self.document.data, 'Phone Patch', pins)
+        self.assertEqual(self.document.data[0x52], 0x83)
+        self.assertEqual(self.document.data[0x54], 0x62)
+        self.assertEqual(read_pins(self.document.data), pins)
+        self.assertTrue(validated_changes(original, self.document.data, allow_accessories=True))
+        pins[9] = pins[6]
+        with self.assertRaisesRegex(ValueError, 'at most once'):
+            store_pins(self.document.data, 'Phone Patch', pins)
+
+    def test_live_layout_replays_channel_operations_and_protects_capacity(self):
+        document = self.document
+        document.set_buttons((10, 0, 8))
+        original = bytes(document.data)
+        document.insert_channel(20, 1)
+        self.assertEqual(document.count, 20)
+        layout = (('insert', 20, 1),)
+        self.assertEqual(validated_changes(original, document.data, allow_accessories=True, layout=layout),
+                         ('Insert receive-only channel at 20.',))
+        document.set_channel(20, alias='NEW ROW')
+        changes = validated_changes(original, document.data, allow_accessories=True, layout=layout)
+        self.assertTrue(any(line.startswith('Channel 20 · Alias') and line.endswith('NEW ROW') for line in changes))
+        document.delete_channel(20)
+        self.assertEqual(document.data, original)
+        document.set_channel(2, alias='')
+        original = bytes(document.data)
+        layout = (('insert', 20, 1), ('insert', 21, 1))
+        for _, position, source in layout:
+            document.insert_channel(position, source)
+        with self.assertRaisesRegex(ValueError, 'up to 20 channels'):
+            validated_changes(original, document.data, allow_accessories=True, layout=layout)
 
     def test_scan_membership_and_priority_follow_existing_channels(self):
         document = self.document

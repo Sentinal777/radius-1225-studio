@@ -90,7 +90,8 @@ class Archive:
         if stride not in valid: raise ValueError('Unsupported channel layout or checksum mismatch; refusing to interpret archive.')
         if encrypted:
             b[16]=0; b[18]=header_crc(b)
-        return cls(raw,bytes(b),b,encrypted,stride,model,family,band,description,family=='Unknown' and len(valid)>1,native)
+        return cls(raw,bytes(b),b,encrypted,stride,model,family,band,description,
+                   not native and family=='Unknown' and len(valid)>1,native)
     def position(self,ch):
         if not isinstance(ch,int) or not 1<=ch<=self.count: raise ValueError('Invalid channel number.')
         return OFF+3+self.stride*(ch-1)

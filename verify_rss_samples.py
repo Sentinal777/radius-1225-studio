@@ -1,6 +1,7 @@
 """Verify the six original RSS v4 training archives from a user-supplied ZIP."""
 import sys, zipfile
 from pathlib import Path
+from m1225 import preview_uhf_mobile
 from radius_core import Archive
 EXPECTED={
 'M869FXC1.234': ('M44DGC90J2AA','M1225','UHF',15,1),
@@ -19,6 +20,8 @@ def check(name, contents):
         raise ValueError('Unverified legacy mobile or portable editor exposed.')
     if a.serialize() != contents:
         raise ValueError('Untouched encrypted training archive did not round-trip.')
+    if a.family == 'M1225' and preview_uhf_mobile(a) != ((1, 450_000_000, 450_000_000),):
+        raise ValueError('UHF training sample frequency decode changed.')
 
 
 def main(path):

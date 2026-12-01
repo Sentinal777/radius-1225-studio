@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0
+
+- Program in-memory edits and restore supported native BIN files with fresh backups, model and identity checks, and independent readback.
+- Write live channel layout edits by replaying them against the current baseline. Verified receive-only insertion and deletion on the 20-channel VHF bench radio.
+- Added a direct channel grid editor, channel detail dialog, editable tone lists, bulk editing and row clipboard operations.
+- Added scan timing, tones, explicit membership checkboxes, general settings and a six-pin accessory editor. Corrected the independence of the Talkaround table and the Talkaround carrier-squelch option.
+- Added encrypted RSS export creation, UHF training archive frequency preview and the RSS feature inventory.
+
 ## 0.6.0
 
 - Verified the expanded writer on a physical VHF M1225 through independent 640-byte readback.
