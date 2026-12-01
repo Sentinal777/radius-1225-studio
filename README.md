@@ -1,13 +1,13 @@
 # Radius 1225 Studio
 
-Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. Version 0.7.0 writes edits directly from memory or a saved native backup. Two UHF M1225 training layouts support read-only frequency inspection. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
+Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. Version 0.8.0 adds Local/Distance, DTMF/Phone and phone repertoire editing. The UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing for 450–470 MHz. UHF programming awaits hardware verification. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
 
 ## Install on Ubuntu
 
 From the repository directory, install the package with APT. APT resolves Python, Tk and serial dependencies.
 
 ```sh
-sudo apt install ./dist/radius1225-studio_0.7.0_all.deb
+sudo apt install ./dist/radius1225-studio_0.8.0_all.deb
 ```
 
 Launch **Radius 1225 Studio** from the application menu or run `radius1225-studio`. Your account needs access to the USB serial port. On a standard Ubuntu installation you can check this with `id -nG` and `ls -l /dev/ttyUSB0`. If the device belongs to `dialout`, an administrator can add your account to that group. Sign out and back in before using the cable.
@@ -16,7 +16,7 @@ To build the package from source, install `python3-tk` on the build machine and 
 
 ## Windows
 
-Extract `dist/Radius1225Studio-0.7.0-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
+Extract `dist/Radius1225Studio-0.8.0-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
 
 To build from source, use the **Build Studio packages** GitHub Actions workflow or the local PowerShell recipe below on a Windows x64 machine with Python 3.12 and Tcl/Tk. [PyInstaller operating mode](https://www.pyinstaller.org/en/stable/operating-mode.html)
 
@@ -29,9 +29,11 @@ python -m pip install pyserial==3.5 pyinstaller==6.22.3
 
 Open an RSS archive or native backup. Double-click a spreadsheet cell to edit it. Double-click the channel number or use **Edit channel** for the full set of supported settings, including X-Pand and display type. Select multiple rows for **Bulk edit**, or use Ctrl+C and Ctrl+V to copy rows and paste settings starting at the selected channel. Use **Receive only** or leave TX frequency blank. Tone dropdowns accept manual entries such as `100.0`, `D023N` or `D023I`.
 
-**New from template** starts an editable copy with the template's identity and intact calibration. **Save As** creates a separate codeplug. An encrypted RSS source saves as an encrypted RSS archive. A raw download saves as a 640-byte `.bin` backup. **Export Motorola RSS archive** builds a 700-byte encrypted `.450` export from a supported native payload. Validation of newly generated archives in original RSS is pending. **Save** updates the working copy after the first save. Saving is independent of radio programming.
+**New from template** starts an editable copy with the template's identity and intact calibration. **Save As** creates a separate codeplug. An encrypted RSS source saves as an encrypted RSS archive. A raw download saves as a 640-byte `.bin` backup. **Export Motorola RSS archive** builds a 700-byte encrypted `.450` export for the verified VHF profile. Original RSS v4.0 opened such an export and saved it with the same 640-byte payload. **Save** updates the working copy after the first save. Saving is independent of radio programming.
 
 **General** contains radio identity, the time-out timer, mute behavior and display options. **Scan** has explicit membership checkboxes, priorities, timing, talkback and tones. **Buttons** assigns A, B and C. **Accessories** includes package modes, audio settings and a six-pin table. CHIRP CSV import applies to existing one-based locations and preserves settings outside the CSV format. [CHIRP Generic CSV format](https://github.com/kk7ds/chirp/blob/master/chirp/drivers/generic_csv.py)
+
+In **Edit channel**, set the per-channel Local/Distance choice and choose a configured DTMF/Phone system for a channel with TX enabled. A Local/Distance option button overrides the channel choice. Use **Signalling & Phone** to add, edit or delete DTMF systems and repertoire entries. To use the repertoire on the radio, assign an option button to **Phone Repertoire**. Mixed signalling banks and option-board systems are preserved as read-only.
 
 **Insert below**, **Duplicate**, **Delete**, and the move buttons edit the layout. Scan membership and priority follow existing channels. For live layout changes, start from the connected radio's current codeplug. Studio replays the requested operations against the fresh baseline and checks that the target fits the configured capacity and storage budget. On this bench the 20-channel configuration accepted an insertion and deletion with exact readback.
 

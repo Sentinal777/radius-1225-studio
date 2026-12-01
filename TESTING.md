@@ -1,5 +1,11 @@
 # Testing Radius 1225 Studio
 
+## 0.8.0 archive comparison
+
+Original RSS v4.0 in Windows XP loaded Studio's encrypted VHF export and re-saved the same 640-byte programming payload. Ten controlled VHF edits cover Local/Distance, DTMF, a mode's phone assignment, and repertoire editing. Five UHF frequency trials and one UHF alias/display trial also match all 640 bytes. Both UHF training archives and the VHF archive containing a Generic system pass exact encrypted round trips.
+
+Pass the same private XP sample directory to `--rss-v08-samples` to reproduce these comparisons. This is offline validation. UHF physical programming and VHF signalling behavior remain bench tests.
+
 ## 0.7.0 VHF bench
 
 On December 1, 2026, five programming sessions used the VHF M1225 and the PL2303 cable. Each used a fresh backup, received all 37 block acknowledgments, and independently matched all 640 bytes after restart. Factory calibration and the protected footer matched the live baseline in each trial.

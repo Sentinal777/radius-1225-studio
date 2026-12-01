@@ -12,6 +12,7 @@ import sys
 import time
 
 from diagnostics import report
+from radius_core import MAX_MOBILE_CHANNELS, OFF, SIZE, channel_crc, header_crc
 
 
 def encode(data):
@@ -128,15 +129,10 @@ def read_radio(port,probe=False):
     port.baudrate=9600
     report('Stage 4: download the fixed 640-byte codeplug area')
     result=bytearray()
-    for offset in range(0,640,48):
-        n=min(48,640-offset)
+    for offset in range(0, SIZE, 48):
+        n=min(48, SIZE-offset)
         result.extend(read_block(port,0x2d80+offset,n))
         time.sleep(0.025)
-    if len(result)!=640 or result[18]!=((-sum(result[:18]))&255):
-        raise ValueError('Downloaded data failed length or archive header checksum')
-    n=result[0x6d]
-    if not 1<=n<=20 or result[0x6e]!=((-sum(result[0x6c:0x6e])-sum(result[0x6f:0x6f+15*n]))&255):
-        raise ValueError('Downloaded data failed M1225 channel checksum')
     # Repeat the closing sequence observed in the RSS trace.
     next_session(port)
     lines_off(port)
@@ -144,6 +140,10 @@ def read_radio(port,probe=False):
     lines_on(port)
     report('Stage 5: finish captured programming session')
     expect_ack(port,END)
+    if len(result) != SIZE or result[18] != header_crc(result):
+        raise ValueError('Downloaded data failed length or archive header checksum')
+    if not 1 <= result[OFF + 1] <= MAX_MOBILE_CHANNELS or result[OFF + 2] != channel_crc(result, 15):
+        raise ValueError('Downloaded data failed M1225 channel checksum')
     return bytes(result)
 
 

@@ -6,7 +6,10 @@ from datetime import date
 from secrets import randbelow
 from typing import Final
 
-from radius_core import Archive, OFF, SIZE, STEPS, channel_crc, crypt_archive, header_crc, mhz_to_hz
+from radius_core import Archive, MAX_MOBILE_CHANNELS, OFF, SIZE, STEPS, channel_crc, crypt_archive, header_crc, mhz_to_hz
+from m1225_signalling import (DTMF_DEFAULT, DTMF_HEADER, PHONE_DEFAULT, PHONE_SIZE, PHONE_TAG, SYSTEM_SIZE,
+                               SYSTEM_TAG, bank_records, decode_dtmf, decode_phone, encode_bank, encode_dtmf,
+                               encode_phone)
 from tone import decode_tone, set_tone
 
 MODEL = 'M43DGC90J2AA'
@@ -24,6 +27,8 @@ RECEIVE_ONLY = b'\xff' * 3
 COPYRIGHT_OFFSET = 0x26b
 CODEPLUG_BASE = 0x2d80
 USED_LENGTH = 0x5c
+SYSTEM_POINTER = 0x61
+PHONE_POINTER = 0x63
 ALIAS_POINTER = 0x67
 TALK_POINTER = 0x69
 TALK_FLAG_OFFSET = 0x42
@@ -42,7 +47,7 @@ SCAN_HANG = 0x48
 SCAN_PRIORITY = 0x4f
 SCAN_SECONDARY = 0x4e
 SCAN_BUTTONS = ('Scan / Nuisance Delete', 'Programmable Scan / Nuisance Delete', 'Unassigned')
-MAX_DRAFT_CHANNELS = 24
+MAX_DRAFT_CHANNELS = MAX_MOBILE_CHANNELS
 ALIAS_INDEX_MASK = 0x3f
 NO_ALIAS = ALIAS_INDEX_MASK
 UNSET: Final = object()
@@ -52,6 +57,29 @@ UHF_TRAINING_HEADERS = {
     'M44DGC90J2AA': bytes.fromhex('0c03310e1600'),
     'M34DGC90E2AA': bytes.fromhex('110931111600'),
 }
+UHF_BAND = (450_000_000, 470_000_000)
+UHF_FILTER_EDGES = (447_600_000, 451_200_000, 454_800_000, 458_400_000, 462_000_000,
+                    465_600_000, 469_200_000, 472_800_000, 476_410_000)
+
+
+@dataclass(frozen=True)
+class MobileProfile:
+    model: str
+    header: bytes
+    band: tuple[int, int]
+    uhf: bool = False
+    standard_capacity: int = 20
+
+
+VHF_PROFILE = MobileProfile(MODEL, HEADER, BAND)
+MOBILE_PROFILES = (VHF_PROFILE, *(MobileProfile(model, header, UHF_BAND, True,
+                                4 if model == 'M34DGC90E2AA' else 20)
+                                for model, header in UHF_TRAINING_HEADERS.items()))
+
+
+def mobile_profile(archive):
+    return next((profile for profile in MOBILE_PROFILES if archive.data[10:16] == profile.header
+                 and (archive.native or archive.model == profile.model)), None)
 
 
 def in_band(hz):
@@ -118,46 +146,53 @@ def select_reference(oscillator, step):
     return selector
 
 
-def encode_frequency(hz, *, receive=False, experimental_rx=False):
+def encode_frequency(hz, *, receive=False, experimental_rx=False, profile=VHF_PROFILE):
     if hz is None and not receive:
         return RECEIVE_ONLY
-    if receive and experimental_rx:
+    if receive and experimental_rx and not profile.uhf:
         check_experimental_rx(hz)
+    elif profile.uhf:
+        if type(hz) is not int or not profile.band[0] <= hz <= profile.band[1]:
+            raise ValueError(f'{profile.model} editing is validated for 450–470 MHz.')
     else:
         check_band(hz)
-    oscillator = hz + (INTERMEDIATE_HZ if receive else 0)
+    intermediate = -INTERMEDIATE_HZ if profile.uhf else INTERMEDIATE_HZ
+    oscillator = hz + (intermediate if receive else 0)
     spacing = next((index for index, step in enumerate(STEPS) if oscillator % step == 0), None)
     if spacing is None:
         raise ValueError('Frequency must lie on a 6.25, 5, 3.75 or 2.5 kHz grid.')
     step = STEPS[spacing]
-    selector = select_reference(oscillator, step)
+    selector = 2 if profile.uhf else select_reference(oscillator, step)
     quotient, remainder = divmod(oscillator, REFERENCES[selector])
     n = remainder // step
-    prescaler = 8 if receive else 4
+    prescaler = 12 if profile.uhf else 8 if receive else 4
     c, b = divmod(quotient + 5, prescaler)
     c = 33 - c
     b = 15 - b
     word = bytes((
-        (selector << 6) | (spacing << 4) | (0 if receive else 8) | (n >> 7),
+        (selector << 6) | (spacing << 4) | (0 if receive or profile.uhf else 8) | (n >> 7),
         ((n & 127) << 1) | (b >> 3),
         ((b & 7) << 5) | c,
     ))
-    if decode_frequency(word, receive=receive) != hz:
+    if decode_frequency(word, receive=receive, uhf=profile.uhf) != hz:
         raise ValueError('Frequency cannot be represented by the supported synthesizer.')
     return word
 
 
-def tracking_filter(hz):
+def tracking_filter(hz, *, uhf=False):
+    if uhf:
+        return min(7, max(0, sum(hz >= edge for edge in UHF_FILTER_EDGES) - 1))
     if hz >= EXPERIMENTAL_RX_BAND[1]:
         return 0
     return min(7, max(0, sum(hz >= edge for edge in FILTER_EDGES) - 1))
 
 
-def receive_spur(hz):
+def receive_spur(hz, *, uhf=False):
     # RSS uses separately rounded adjacent 1.99 MHz reference harmonics.
     harmonic = hz // 1_987_200
-    return (harmonic * 0x1e5347 >= hz - 15_000
-            or (harmonic + 1) * 0x1e51b9 <= hz + 15_000)
+    tolerance = 12_500 if uhf else 15_000
+    return (harmonic * 0x1e5347 >= hz - tolerance
+            or (harmonic + 1) * 0x1e51b9 <= hz + tolerance)
 
 
 @dataclass(frozen=True)
@@ -173,10 +208,13 @@ class Channel:
     busy_lockout: bool
     xpand: bool
     display: str
+    receiver: str
+    phone_system: int
+    band: tuple[int, int]
 
     @property
     def experimental_rx(self):
-        return not in_band(self.rx_hz)
+        return not self.band[0] <= self.rx_hz <= self.band[1]
 
 
 @dataclass(frozen=True)
@@ -217,10 +255,10 @@ class MobileCodeplug:
     def __init__(self, archive):
         self.archive = archive
         self.data = archive.data
+        self.profile = mobile_profile(archive)
         if not 1 <= self.count <= MAX_DRAFT_CHANNELS or archive.stride != 15 or archive.ambiguous:
             raise ValueError('Unsupported named-channel record layout.')
-        if ((not archive.native and (len(archive.raw) != 700 or archive.model != MODEL))
-                or self.data[10:16] != HEADER or self.data[OFF] != 0x2f):
+        if ((not archive.native and len(archive.raw) != 700) or self.profile is None or self.data[OFF] != 0x2f):
             raise ValueError('Unsupported M1225 codeplug identity.')
         self.validate()
 
@@ -229,16 +267,39 @@ class MobileCodeplug:
         return self.archive.count
 
     @property
-    def alias_header(self):
+    def channel_end(self):
         return OFF + 3 + 15 * self.count
 
     @property
+    def alias_header(self):
+        return self._pointer(ALIAS_POINTER) or self._pointer(TALK_POINTER) or int.from_bytes(
+            self.data[USED_LENGTH:USED_LENGTH + 2], 'big')
+
+    def _pointer(self, offset):
+        address = int.from_bytes(self.data[offset:offset + 2], 'big')
+        return address - CODEPLUG_BASE if address else 0
+
+    def section_bytes(self):
+        pointers = tuple(self._pointer(offset) for offset in (SYSTEM_POINTER, PHONE_POINTER))
+        starts = tuple(address for address in pointers if address) + (self.alias_header,)
+        if starts[0] != self.channel_end or any(left >= right for left, right in zip(starts, starts[1:])):
+            raise ValueError('Unrecognized signalling, phone or alias pointers.')
+        ends = dict(zip(starts, starts[1:]))
+        sections = []
+        for address, tag in zip(pointers, (0x5a, 0x40)):
+            block = bytes(self.data[address:ends[address]]) if address else b''
+            if address and (len(block) < 4 or block[0] != tag or not block[1] or sum(block) & 255):
+                raise ValueError('A signalling or phone table checksum failed.')
+            sections.append(block)
+        return tuple(sections)
+
+    @property
     def alias_start(self):
-        return self.alias_header + 3
+        return self.alias_header + (3 if self._pointer(ALIAS_POINTER) else 0)
 
     @property
     def alias_count(self):
-        return self.data[self.alias_header + 1]
+        return self.data[self.alias_header + 1] if self._pointer(ALIAS_POINTER) else 0
 
     @property
     def talk_start(self):
@@ -253,8 +314,14 @@ class MobileCodeplug:
         return self.data[TALK_POINTER:TALK_POINTER + 2] != b'\x00\x00'
 
     @property
+    def draft_capacity(self):
+        return 4 if self.profile.standard_capacity == 4 else MAX_DRAFT_CHANNELS
+
+    @property
     def capacity(self):
-        return MAX_DRAFT_CHANNELS if self.data[TALK_FLAG_OFFSET] & CAPACITY_FLAG else 20
+        if self.profile.standard_capacity == 4:
+            return 4
+        return MAX_DRAFT_CHANNELS if self.data[TALK_FLAG_OFFSET] & CAPACITY_FLAG else self.profile.standard_capacity
 
     @property
     def used_length(self):
@@ -263,12 +330,17 @@ class MobileCodeplug:
     def validate(self):
         data = self.data
         alias = self.alias_header
+        aliases_present = bool(self._pointer(ALIAS_POINTER))
+        if (not self.channel_end <= alias <= COPYRIGHT_OFFSET - (3 if aliases_present else 0)
+                or self._pointer(0x65) or (not aliases_present and not self.profile.uhf)):
+            raise ValueError('Unrecognized supplemental codeplug layout.')
+        self.section_bytes()
         expected_pointers = (
             (USED_LENGTH, self.used_length),
-            (ALIAS_POINTER, CODEPLUG_BASE + alias),
+            (ALIAS_POINTER, CODEPLUG_BASE + alias if aliases_present else 0),
             (TALK_POINTER, CODEPLUG_BASE + self.talk_start if self.talk_enabled else 0),
         )
-        if (data[alias] != 0x5e or self.alias_count >= NO_ALIAS
+        if ((aliases_present and data[alias] != 0x5e) or self.alias_count >= NO_ALIAS
                 or self.talk_enabled != (9 in self.button_codes())
                 or self.used_length > COPYRIGHT_OFFSET
                 or any(int.from_bytes(data[offset:offset + 2], 'big') != value
@@ -285,18 +357,20 @@ class MobileCodeplug:
         for row in self.rows():
             talk = self.talk_frequency(row.number)
             if row.experimental_rx:
+                if self.profile.uhf:
+                    raise ValueError('This UHF archive exceeds the verified 450–470 MHz edit range.')
                 check_experimental_rx(row.rx_hz)
-                if row.tx_hz is not None or (self.talk_enabled and not in_band(talk)):
+                if row.tx_hz is not None or row.phone_system or (self.talk_enabled and not in_band(talk)):
                     raise ValueError(f'Experimental channel {row.number} requires disabled TX and safe talkaround.')
             else:
-                if row.tx_hz is not None:
-                    check_band(row.tx_hz)
+                if row.tx_hz is not None and not self.profile.band[0] <= row.tx_hz <= self.profile.band[1]:
+                    raise ValueError('TX is outside the validated model band.')
                 if self.talk_enabled and talk != row.rx_hz:
                     raise ValueError(f'Talkaround frequency disagrees with channel {row.number} RX.')
 
     def alias_position(self, number):
         index = self.archive.raw_record(number)[0] & ALIAS_INDEX_MASK
-        if index == NO_ALIAS:
+        if index == NO_ALIAS or not self._pointer(ALIAS_POINTER):
             return None
         if index >= self.alias_count:
             raise ValueError(f'Channel {number} references a missing alias.')
@@ -308,21 +382,71 @@ class MobileCodeplug:
 
     def talk_frequency(self, number):
         offset = self.talk_position(number)
-        return decode_frequency(self.data[offset:offset + 3]) if self.talk_enabled else None
+        return decode_frequency(self.data[offset:offset + 3], uhf=self.profile.uhf) if self.talk_enabled else None
 
     def channel(self, number):
         record = self.archive.raw_record(number)
         offset = self.alias_position(number)
         alias = bytes(self.data[offset:offset + 8]).decode('ascii').rstrip() if offset is not None else ''
         return Channel(number, alias,
-                       decode_frequency(record[1:4], receive=True), decode_frequency(record[4:7]),
+                       decode_frequency(record[1:4], receive=True, uhf=self.profile.uhf),
+                       decode_frequency(record[4:7], uhf=self.profile.uhf),
                        decode_tone(record, receive=True), decode_tone(record, receive=False),
                        'Narrow' if record[13] & 0x08 else 'Wide',
                        'High' if record[11] & 0x80 else 'Low', bool(record[12] & 0x80),
-                       bool(record[11] & 0x40), {0: 'Default', 0x40: 'Alias'}.get(record[0] & 0xc0, 'Unsupported'))
+                       bool(record[11] & 0x40), {0: 'Default', 0x40: 'Alias'}.get(record[0] & 0xc0, 'Unsupported'),
+                       'Local' if record[11] & 0x10 else 'Distance', record[14] >> 6, self.profile.band)
 
     def rows(self):
         return [self.channel(number) for number in range(1, self.count + 1)]
+
+    def system_records(self):
+        return bank_records(self.section_bytes()[0], SYSTEM_SIZE)
+
+    def dtmf_systems(self):
+        records = self.system_records()
+        if any(record[0] != DTMF_HEADER for record in records):
+            raise ValueError('DTMF editing currently requires a codeplug containing only DTMF/Phone systems.')
+        return tuple(decode_dtmf(record) for record in records)
+
+    def set_dtmf_systems(self, systems):
+        self.dtmf_systems()
+        if len(systems) > 3:
+            raise ValueError('This profile supports up to three assignable DTMF/Phone systems.')
+        records = self.system_records()
+        signalling = encode_bank(SYSTEM_TAG, tuple(
+            encode_dtmf(settings, records[index] if index < len(records) else DTMF_DEFAULT)
+            for index, settings in enumerate(systems)))
+        self.data[:] = self._stage_channels(self._stored_channels(), self._aliases(),
+                                            auxiliary=(signalling, self.section_bytes()[1])).data
+
+    def delete_dtmf_system(self, number):
+        self.dtmf_systems()
+        records = self.system_records()
+        if not 1 <= number <= len(records):
+            raise ValueError('Select a DTMF/Phone system.')
+        candidate = MobileCodeplug(Archive.load(self.export()))
+        for channel in candidate.rows():
+            if channel.phone_system >= number:
+                assignment = 0 if channel.phone_system == number else channel.phone_system - 1
+                candidate.set_channel(channel.number, phone_system=assignment)
+        signalling = encode_bank(SYSTEM_TAG, records[:number - 1] + records[number:])
+        self.data[:] = candidate._stage_channels(candidate._stored_channels(), candidate._aliases(),
+                                                auxiliary=(signalling, candidate.section_bytes()[1])).data
+
+    def phone_entries(self):
+        return tuple(decode_phone(record, self.alias_count)
+                     for record in bank_records(self.section_bytes()[1], PHONE_SIZE))
+
+    def set_phone_entries(self, entries):
+        if len(entries) > 9:
+            raise ValueError('The phone repertoire supports up to nine entries.')
+        records = bank_records(self.section_bytes()[1], PHONE_SIZE)
+        phones = encode_bank(PHONE_TAG, tuple(encode_phone(entry, self.alias_count,
+                                    records[index] if index < len(records) else PHONE_DEFAULT)
+                             for index, entry in enumerate(entries)))
+        self.data[:] = self._stage_channels(self._stored_channels(), self._aliases(),
+                                            auxiliary=(self.section_bytes()[0], phones)).data
 
     def scan_settings(self):
         data = self.data
@@ -439,14 +563,15 @@ class MobileCodeplug:
         if with_talk and not self.talk_enabled:
             if any(row.experimental_rx for row in self.rows()):
                 raise ValueError('Return experimental frequencies to the standard band before enabling Talkaround.')
-            channels = [(record, encode_frequency(row.rx_hz)) for (record, _), row
+            channels = [(record, encode_frequency(row.rx_hz, profile=self.profile)) for (record, _), row
                         in zip(channels, self.rows())]
         candidate = self._stage_channels(channels, self._aliases(), button_codes=codes)
         self.data[:] = candidate.data
 
     def set_channel(self, number, *, alias=UNSET, rx_hz=UNSET, tx_hz=UNSET,
                     rx_tone=UNSET, tx_tone=UNSET, bandwidth=UNSET, power=UNSET,
-                    busy_lockout=UNSET, xpand=UNSET, display=UNSET, experimental_rx=False):
+                    busy_lockout=UNSET, xpand=UNSET, display=UNSET, receiver=UNSET, phone_system=UNSET,
+                    experimental_rx=False):
         original = self.channel(number)
         record = bytearray(self.archive.raw_record(number))
         if alias is not UNSET:
@@ -456,22 +581,24 @@ class MobileCodeplug:
         talk = None
         updated_rx = original.rx_hz if rx_hz is UNSET else rx_hz
         updated_tx = original.tx_hz if tx_hz is UNSET else tx_hz
-        extended = not in_band(updated_rx)
+        extended = type(updated_rx) is not int or not self.profile.band[0] <= updated_rx <= self.profile.band[1]
         if extended:
+            if self.profile.uhf:
+                raise ValueError('This UHF profile is verified for 450–470 MHz editing.')
             if original.tx_hz is not None or updated_tx is not None:
                 raise ValueError('Use an existing receive-only channel for an experimental frequency.')
             if updated_rx != original.rx_hz and not experimental_rx:
                 raise ValueError('Enable Experimental RX before entering an out-of-band frequency.')
         if updated_rx != original.rx_hz:
-            record[1:4] = encode_frequency(updated_rx, receive=True, experimental_rx=extended)
+            record[1:4] = encode_frequency(updated_rx, receive=True, experimental_rx=extended, profile=self.profile)
             if self.talk_enabled and not extended:
-                talk = encode_frequency(updated_rx)
-            record[12] = (record[12] & ~0x40) | (0x40 if receive_spur(updated_rx) else 0)
-            if not extended:
+                talk = encode_frequency(updated_rx, profile=self.profile)
+            record[12] = (record[12] & ~0x40) | (0x40 if receive_spur(updated_rx, uhf=self.profile.uhf) else 0)
+            if not extended and not self.profile.uhf:
                 record[13] = (record[13] & 0xf8) | tracking_filter(updated_rx)
         if tx_hz is not UNSET and tx_hz != original.tx_hz:
-            record[4:7] = encode_frequency(tx_hz)
-            filt = tracking_filter(tx_hz) if tx_hz is not None else 0
+            record[4:7] = encode_frequency(tx_hz, profile=self.profile)
+            filt = tracking_filter(tx_hz, uhf=self.profile.uhf) if tx_hz is not None else 0
             record[11] = (record[11] & 0xf8) | filt
         if rx_tone is not UNSET and rx_tone != original.rx_tone:
             set_tone(record, rx_tone, receive=True)
@@ -497,6 +624,17 @@ class MobileCodeplug:
             if display not in ('Default', 'Alias'):
                 raise ValueError('Select Default or Alias display.')
             record[0] = (record[0] & ~0xc0) | (0x40 if display == 'Alias' else 0)
+        if receiver is not UNSET:
+            if receiver not in ('Local', 'Distance'):
+                raise ValueError('Select Local or Distance reception.')
+            record[11] = (record[11] & ~0x10) | (0x10 if receiver == 'Local' else 0)
+        if phone_system is UNSET and updated_tx is None and original.tx_hz is not None:
+            phone_system = 0
+        if phone_system is not UNSET and phone_system != original.phone_system:
+            if (type(phone_system) is not int or not 0 <= phone_system <= 3
+                    or phone_system and (updated_tx is None or phone_system > len(self.dtmf_systems()))):
+                raise ValueError('A phone system requires a configured DTMF system and a transmit frequency.')
+            record[14] = (record[14] & 0x3f) | (phone_system << 6)
         alias_changed = alias is not UNSET and alias != original.alias
         if not alias_changed and record == self.archive.raw_record(number) and talk is None:
             return
@@ -515,7 +653,8 @@ class MobileCodeplug:
         value = alias.ljust(8).encode('ascii')
         index = record[0] & ALIAS_INDEX_MASK
         current = self.alias_indices()
-        if index != NO_ALIAS and current.count(index) == 1:
+        has_phones = bool(self._pointer(PHONE_POINTER))
+        if index < len(aliases) and current.count(index) == 1 and not has_phones:
             aliases[index] = value
             return
         if not alias.strip():
@@ -523,7 +662,8 @@ class MobileCodeplug:
         elif value in aliases:
             index = aliases.index(value)
         else:
-            index = next((slot for slot in range(len(aliases)) if slot not in current), len(aliases))
+            index = (len(aliases) if has_phones else
+                     next((slot for slot in range(len(aliases)) if slot not in current), len(aliases)))
             if index == len(aliases):
                 aliases.append(value)
             else:
@@ -542,6 +682,9 @@ class MobileCodeplug:
         return [bytes(self.data[offset:offset + 8])
                 for offset in range(self.alias_start, self.talk_start, 8)]
 
+    def alias_names(self):
+        return tuple(value.decode('ascii').rstrip() for value in self._aliases())
+
     @staticmethod
     def _compact_aliases(channels, aliases):
         used = {record[0] & ALIAS_INDEX_MASK for record, _ in channels}
@@ -554,15 +697,19 @@ class MobileCodeplug:
             remapped.append((bytes((new,)) + record[1:], talk))
         return remapped, [aliases[index] for index in kept]
 
-    def _stage_channels(self, channels, aliases, *, button_codes=None, order=None):
+    def _stage_channels(self, channels, aliases, *, button_codes=None, order=None, auxiliary=None):
         count = len(channels)
-        if not 1 <= count <= MAX_DRAFT_CHANNELS:
-            raise ValueError(f'This archive draft supports 1–{MAX_DRAFT_CHANNELS} records.')
+        if not 1 <= count <= self.draft_capacity:
+            raise ValueError(f'This archive draft supports 1–{self.draft_capacity} records.')
         storage = COPYRIGHT_OFFSET - OFF
         with_talk = self.talk_enabled if button_codes is None else 9 in button_codes
-        required = 6 + 15 * count + (3 * count + 1 if with_talk else 0)
+        auxiliary = self.section_bytes() if auxiliary is None else auxiliary
+        signalling, phones = auxiliary
+        with_aliases = bool(aliases or self._pointer(ALIAS_POINTER))
+        required = (3 + 15 * count + (3 if with_aliases else 0) + (3 * count + 1 if with_talk else 0)
+                    + len(signalling) + len(phones))
         alias_budget = (storage - required) // 8
-        if len(aliases) > alias_budget:
+        if len(aliases) > alias_budget and not phones:
             channels, aliases = self._compact_aliases(channels, aliases)
         if len(aliases) > alias_budget:
             raise ValueError('Channel and alias tables exceed the available codeplug space.')
@@ -572,7 +719,9 @@ class MobileCodeplug:
         alias_bytes = b''.join(aliases)
         sections = b''.join((
             header, bytes((-(sum(header) + sum(records)) & 255,)), records,
-            alias_header, bytes((-(sum(alias_header) + sum(alias_bytes)) & 255,)), alias_bytes,
+            signalling, phones,
+            alias_header + bytes((-(sum(alias_header) + sum(alias_bytes)) & 255,)) + alias_bytes
+            if with_aliases else b'',
             talk + bytes((-sum(talk) & 255,)) if with_talk else b'',
         ))
         raw = bytearray(self.data)
@@ -580,14 +729,18 @@ class MobileCodeplug:
             for offset, code in zip(BUTTON_OFFSETS, button_codes):
                 raw[offset] = code
         raw[OFF:COPYRIGHT_OFFSET] = sections.ljust(storage, b'\xff')
-        alias_offset = OFF + 3 + len(records)
-        talk_offset = alias_offset + 3 + len(alias_bytes)
+        system_offset = OFF + 3 + len(records)
+        phone_offset = system_offset + len(signalling)
+        alias_offset = phone_offset + len(phones)
+        talk_offset = alias_offset + (3 if with_aliases else 0) + len(alias_bytes)
         if self.talk_enabled != with_talk:
             raw[TALK_FLAG_OFFSET] = (raw[TALK_FLAG_OFFSET] & ~TALK_CSQ) | (TALK_CSQ if with_talk else 0)
         if count > self.capacity:
             raw[TALK_FLAG_OFFSET] |= CAPACITY_FLAG
         for offset, value in ((USED_LENGTH, OFF + len(sections)),
-                              (ALIAS_POINTER, CODEPLUG_BASE + alias_offset),
+                              (SYSTEM_POINTER, CODEPLUG_BASE + system_offset if signalling else 0),
+                              (PHONE_POINTER, CODEPLUG_BASE + phone_offset if phones else 0),
+                              (ALIAS_POINTER, CODEPLUG_BASE + alias_offset if with_aliases else 0),
                               (TALK_POINTER, CODEPLUG_BASE + talk_offset if with_talk else 0)):
             raw[offset:offset + 2] = value.to_bytes(2, 'big')
         if order is not None:
@@ -607,15 +760,15 @@ class MobileCodeplug:
         channels = self._stored_channels()
         record, talk = channels[source - 1]
         if not duplicate:
-            record = bytes(((record[0] & ~ALIAS_INDEX_MASK) | NO_ALIAS,)) + record[1:]
+            record = bytes(((record[0] & ~ALIAS_INDEX_MASK) | NO_ALIAS,)) + record[1:14] + b'\x00'
         channels.insert(position - 1, (record, talk))
         order = list(range(1, self.count + 1))
         order.insert(position - 1, None)
         candidate = self._stage_channels(channels, self._aliases(), order=order)
         if not duplicate:
-            rx = self.channel(source).rx_hz
-            if not in_band(rx):
-                rx = self.talk_frequency(source) or BAND[0]
+            channel = self.channel(source)
+            rx = (self.talk_frequency(source) or self.profile.band[0]
+                  if channel.experimental_rx else channel.rx_hz)
             candidate.set_channel(position, rx_hz=rx, tx_hz=None, rx_tone='None', tx_tone='None')
         self.data[:] = candidate.data
         return position
@@ -633,7 +786,8 @@ class MobileCodeplug:
         aliases = self._aliases()
         removed, _ = channels.pop(number - 1)
         slot = removed[0] & ALIAS_INDEX_MASK
-        if slot != NO_ALIAS and all(record[0] & ALIAS_INDEX_MASK != slot for record, _ in channels):
+        if (slot < len(aliases) and not self._pointer(PHONE_POINTER)
+                and all(record[0] & ALIAS_INDEX_MASK != slot for record, _ in channels)):
             aliases.pop(slot)
             for position, (record, talk) in enumerate(channels):
                 index = record[0] & ALIAS_INDEX_MASK
@@ -663,7 +817,7 @@ class MobileCodeplug:
         self.validate()
         today = date.today()
         stamp = f'{RSS_MONTHS[today.month - 1]} {today.day:02d} {today.year:04d}'
-        metadata = RSS_ARCHIVE_MARKER + MODEL.encode('ascii') + stamp.encode('ascii')
+        metadata = RSS_ARCHIVE_MARKER + self.profile.model.encode('ascii') + stamp.encode('ascii')
         metadata += b'Radius 1225 Studio'
         result = bytearray(self.data[:SIZE] + metadata.ljust(60, b'\x00'))
         result[16] = randbelow(255) + 1
@@ -674,7 +828,8 @@ class MobileCodeplug:
 
 def open_mobile(archive):
     """Dispatch the known profile; other layouts remain with the legacy viewer."""
-    if archive.model == MODEL or (archive.native and archive.data[10:16] == HEADER):
+    if any(archive.model == profile.model or (archive.native and archive.data[10:16] == profile.header)
+           for profile in MOBILE_PROFILES):
         return MobileCodeplug(archive)
     return None
 

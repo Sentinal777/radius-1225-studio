@@ -19,25 +19,28 @@ from m1225 import (AccessoryAudio, BUTTON_FUNCTIONS, GeneralSettings, MAX_DRAFT_
                    rss_frequency_entry)
 from m1225_accessories import (PACKAGE_CODES, PINS, PinSetting, accessory_mode, directions, functions,
                                package_pins, read_pins, set_rx_audio, store_pins)
+from m1225_signalling import DTMF_DEFAULT, GENERIC_HEADER, QCII_HEADER, DtmfSystem, PhoneEntry, decode_dtmf
 import native_read
 import native_write
 from programming import accessory_settings, button_name, format_frequency, prepare_write, program
 from radius_core import Archive, compare_archives, mhz_to_hz
 from tone import CTCSS, DCS_WORDS
 
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 TITLE = 'Radius 1225 Studio'
 FILE_TYPES = [('RSS archives and native backups', '*.arc *.450 *.bin'), ('All files', '*')]
 AUDIO_OPTIONS = ('Muted / de-emphasized', 'Unmuted / flat')
 TONE_OPTIONS = ('None', *(f'{tone / 10:.1f}' for tone in CTCSS),
                 *(f'D{code:03o}{polarity}' for code in sorted(DCS_WORDS) for polarity in 'NI'))
-ROW_FIELDS = ('alias', 'rx_hz', 'tx_hz', 'rx_tone', 'tx_tone', 'bandwidth', 'power', 'busy_lockout', 'xpand', 'display')
+ROW_FIELDS = ('alias', 'rx_hz', 'tx_hz', 'rx_tone', 'tx_tone', 'bandwidth', 'power', 'busy_lockout',
+              'xpand', 'display', 'receiver', 'phone_system')
 ROW_LABELS = ('Alias', 'RX (MHz)', 'TX (MHz)', 'RX tone', 'TX tone', 'Bandwidth', 'Power', 'Busy channel lockout',
-              'X-Pand', 'Display type')
+              'X-Pand', 'Display type', 'Local/Distance', 'Phone system')
 ROW_CHOICES = {'rx_tone': TONE_OPTIONS, 'tx_tone': TONE_OPTIONS,
                'bandwidth': ('Wide', 'Narrow'), 'power': ('High', 'Low'), 'busy_lockout': ('Off', 'On'),
-               'xpand': ('Off', 'On'), 'display': ('Alias', 'Default')}
+               'xpand': ('Off', 'On'), 'display': ('Alias', 'Default'), 'receiver': ('Local', 'Distance')}
 TIME_STEP = Decimal('0.0165')
+PHONE_SYSTEM_NAMES = ('None', 'DTMF/Phone #1', 'DTMF/Phone #2', 'DTMF/Phone #3')
 
 
 def atomic_save(path, data):
@@ -62,6 +65,8 @@ def channel_text(channel, field):
         return mhz(value)
     if field in ('busy_lockout', 'xpand'):
         return 'On' if value else 'Off'
+    if field == 'phone_system':
+        return PHONE_SYSTEM_NAMES[value]
     return value
 
 
@@ -76,6 +81,10 @@ def channel_value(field, text):
         if text not in ROW_CHOICES[field]:
             raise ValueError('Select On or Off.')
         return text == 'On'
+    if field == 'phone_system':
+        if text not in PHONE_SYSTEM_NAMES:
+            raise ValueError('Select a DTMF/Phone system or None.')
+        return PHONE_SYSTEM_NAMES.index(text)
     return text
 
 
@@ -159,6 +168,7 @@ class Studio:
         self.make_general()
         self.make_radio_settings()
         self.make_accessories()
+        self.make_signalling()
         self.make_menus()
         ttk.Label(root, textvariable=self.status, style='Status.TLabel',
                   padding=(18, 6)).pack(fill='x', side='bottom')
@@ -511,6 +521,159 @@ class Studio:
         self.refresh(self.selected())
         self.status.set('RX audio output updated in Studio.')
 
+    def make_signalling(self):
+        page = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(page, text='Signalling & Phone')
+        page.columnconfigure(0, weight=1)
+        page.columnconfigure(1, weight=1)
+        page.rowconfigure(0, weight=1)
+        self.signal_groups = {}
+        for column, (name, editor) in enumerate((('Signalling systems', self.edit_dtmf),
+                                                  ('Phone repertoire', self.edit_phone))):
+            frame = ttk.LabelFrame(page, text=name, padding=8)
+            frame.grid(row=0, column=column, sticky='nsew', padx=(0, 8))
+            rows = tk.Listbox(frame, height=6, exportselection=False)
+            rows.pack(fill='both', expand=True)
+            actions = ttk.Frame(frame)
+            actions.pack(fill='x', pady=(6, 0))
+            buttons = []
+            for symbol, function in (('Add…', lambda edit=editor: edit(None)),
+                                      ('Edit…', lambda edit=editor, listing=rows: edit(self.list_index(listing))),
+                                      ('Delete', lambda key=name, listing=rows: self.delete_signalling(key, self.list_index(listing)))):
+                button = ttk.Button(actions, text=symbol, command=lambda action=function: self.run(action))
+                button.pack(side='left', padx=(0, 4))
+                buttons.append(button)
+            rows.bind('<Double-1>', lambda event, edit=editor, listing=rows:
+                      self.run(lambda: edit(self.list_index(listing))))
+            self.signal_groups[name] = rows, buttons
+        self.signal_status = tk.StringVar()
+        ttk.Label(page, textvariable=self.signal_status, wraplength=680).grid(
+            row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
+
+    def list_index(self, listing):
+        selection = listing.curselection()
+        if not selection:
+            raise ValueError('Select an entry.')
+        return selection[0]
+
+    def refresh_signalling(self):
+        self.signal_status.set('')
+        for name, (listing, buttons) in self.signal_groups.items():
+            items, supported = (), False
+            if self.mobile:
+                try:
+                    if name == 'Signalling systems':
+                        records = self.mobile.system_records()
+                        kinds = {DTMF_DEFAULT[0]: 'DTMF/Phone', GENERIC_HEADER: 'Generic · read only',
+                                 QCII_HEADER: 'QCII · read only'}
+                        items = tuple(kinds.get(record[0], 'Unrecognized system') for record in records)
+                        self.mobile.dtmf_systems()
+                    else:
+                        entries = self.mobile.phone_entries()
+                        items = tuple(f'{entry.digits}   ·   {entry.display}' for entry in entries)
+                        if entries and (12 not in self.mobile.button_codes() or
+                                        not any(channel.phone_system for channel in self.mobile.rows())):
+                            self.signal_status.set('Phone repertoire requires a Phone Repertoire button and a channel assigned to DTMF/Phone.')
+                except ValueError as exc:
+                    self.signal_status.set(str(exc))
+                else:
+                    supported = True
+            listing.delete(0, 'end')
+            for number, item in enumerate(items, 1):
+                listing.insert('end', f'{number}.  {item}')
+            for index, button in enumerate(buttons):
+                button.configure(state='normal' if supported and not self.busy and (items or index == 0) else 'disabled')
+
+    def signalling_dialog(self, title, update):
+        window, frame = self.channel_dialog(title)
+        issue = tk.StringVar()
+        ttk.Label(frame, textvariable=issue, wraplength=350).grid(
+            row=len(ROW_FIELDS) + 1, column=0, columnspan=2, sticky='w')
+
+        def save():
+            try:
+                update()
+            except ValueError as exc:
+                issue.set(str(exc))
+                return
+            window.destroy()
+            self.refresh(self.selected())
+
+        ttk.Button(frame, text='Done', command=save).grid(row=len(ROW_FIELDS) + 2, column=1, sticky='e', pady=(12, 0))
+        return frame
+
+    def edit_dtmf(self, index):
+        self.require_mobile()
+        rows = list(self.mobile.dtmf_systems())
+        settings = decode_dtmf(DTMF_DEFAULT) if index is None else rows[index]
+        inputs, flags = [], []
+
+        def update():
+            access, deaccess, *timing = [value.get() for value in inputs]
+            changed = DtmfSystem(access, deaccess, *(value.get() for value in flags),
+                                 *(time_ticks(duration) for duration in timing))
+            if index is None:
+                self.mobile.set_dtmf_systems((*rows, changed))
+            else:
+                rows[index] = changed
+                self.mobile.set_dtmf_systems(rows)
+
+        frame = self.signalling_dialog('DTMF/Phone system', update)
+        for row, (label, value) in enumerate((('Access code', settings.access), ('Deaccess code', settings.deaccess),
+                  ('Tone duration (s, 0 for continuous)', time_text(settings.duration)),
+                  ('Tone interval (s)', time_text(settings.interval)), ('Pretime (s)', time_text(settings.pretime)),
+                  ('Pause duration (s)', time_text(settings.pause)))):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=3)
+            variable = tk.StringVar(value=value)
+            ttk.Entry(frame, textvariable=variable).grid(row=row, column=1, sticky='ew', pady=3)
+            inputs.append(variable)
+        for row, (label, enabled) in enumerate((('Sidetone', settings.side_tone),
+                ('Short sidetone', settings.short_side_tone), ('Auto monitor', settings.auto_monitor),
+                ('Do not override busy channel lockout', settings.honor_lockout)), 6):
+            variable = tk.BooleanVar(value=enabled)
+            ttk.Checkbutton(frame, text=label, variable=variable).grid(row=row, column=0, columnspan=2, sticky='w')
+            flags.append(variable)
+
+    def edit_phone(self, index):
+        self.require_mobile()
+        rows = list(self.mobile.phone_entries())
+        entry = PhoneEntry('', 'Phone entry') if index is None else rows[index]
+        digits = tk.StringVar(value=entry.digits)
+        display = tk.StringVar(value=entry.display)
+        slots = tuple(f'{offset + 1}. {alias}'
+                      for offset, alias in enumerate(self.mobile.alias_names()))
+
+        def update():
+            slot = aliases.current()
+            changed = PhoneEntry(digits.get(), display.get(), slot if slot >= 0 else None)
+            if index is None:
+                self.mobile.set_phone_entries((*rows, changed))
+            else:
+                rows[index] = changed
+                self.mobile.set_phone_entries(rows)
+
+        frame = self.signalling_dialog('Phone repertoire entry', update)
+        ttk.Label(frame, text='Phone number').grid(row=0, column=0, sticky='w', padx=(0, 8), pady=4)
+        ttk.Entry(frame, textvariable=digits).grid(row=0, column=1, sticky='ew')
+        ttk.Label(frame, text='LCD display').grid(row=1, column=0, sticky='w', pady=4)
+        choice = ttk.Combobox(frame, textvariable=display, values=('Phone entry', 'Phone number', 'Alias'), state='readonly')
+        choice.grid(row=1, column=1, sticky='ew')
+        ttk.Label(frame, text='Alias').grid(row=2, column=0, sticky='w', pady=4)
+        aliases = ttk.Combobox(frame, values=slots, state='readonly' if entry.display == 'Alias' else 'disabled')
+        aliases.grid(row=2, column=1, sticky='ew')
+        if entry.alias_slot is not None:
+            aliases.current(entry.alias_slot)
+        choice.bind('<<ComboboxSelected>>', lambda event:
+                    aliases.configure(state='readonly' if display.get() == 'Alias' else 'disabled'))
+
+    def delete_signalling(self, name, index):
+        if name == 'Signalling systems':
+            self.mobile.delete_dtmf_system(index + 1)
+        else:
+            entries = self.mobile.phone_entries()
+            self.mobile.set_phone_entries(entries[:index] + entries[index + 1:])
+        self.refresh(self.selected())
+
     def apply_accessory_audio(self):
         self.require_mobile()
         settings = AccessoryAudio(time_ticks(self.accessory_delay.get()), *(v.get() for v in self.accessory_options))
@@ -543,7 +706,9 @@ class Studio:
         settings = self.mobile.general_settings() if self.mobile else None
         enabled = settings is not None and not self.busy
         serial = self.mobile.data[:10].decode('ascii', 'replace') if self.mobile else ''
-        self.identity.set(f'{MODEL}   ·   Serial {serial}   ·   VHF' if settings else '')
+        profile = self.mobile.profile if self.mobile else None
+        band = 'UHF' if profile and profile.uhf else 'VHF'
+        self.identity.set(f'{profile.model}   ·   Serial {serial}   ·   {band}' if settings else '')
         self.timeout.set(str(settings.timeout) if settings else '')
         self.timeout_entry.configure(state='normal' if enabled else 'disabled')
         for index, (widget, variable, field) in enumerate(zip(self.general_widgets, self.general_options,
@@ -663,10 +828,20 @@ class Studio:
             editor.destroy()
 
     def make_field(self, parent, field, value):
-        if field in ROW_CHOICES:
+        if field == 'phone_system':
+            try:
+                systems = self.mobile.dtmf_systems()
+            except ValueError:
+                systems = ()
+            widget = ttk.Combobox(parent, values=PHONE_SYSTEM_NAMES[:len(systems) + 1],
+                                  state='readonly' if systems else 'disabled')
+            widget.set(value)
+        elif field in ROW_CHOICES:
             widget = ttk.Combobox(parent, values=ROW_CHOICES[field],
                                   state='normal' if field.endswith('_tone') else 'readonly')
             widget.set(value)
+            if field == 'receiver' and 10 in self.mobile.button_codes():
+                widget.configure(state='disabled')
         else:
             widget = ttk.Entry(parent)
             widget.insert(0, value)
@@ -724,6 +899,8 @@ class Studio:
             editor = self.make_field(frame, field, channel_text(channel, field))
             editor.grid(row=row, column=1, sticky='ew', pady=4)
             editors[field] = editor
+        if 10 in self.mobile.button_codes():
+            editors['receiver'].configure(state='disabled')
         ttk.Label(frame, text='Leave TX frequency blank for receive-only operation.').grid(
             row=len(ROW_FIELDS), column=0, columnspan=2, sticky='w', pady=(8, 4))
         self.finish_channel_dialog(window, frame, lambda: ((number, {field: editor.get()
@@ -798,12 +975,14 @@ class Studio:
                              (name != 'TX (MHz)' or not self.rx_only.get()) else 'disabled')
         for editor in self.radio_editors:
             editor.configure(state='readonly' if enabled else 'disabled')
-        for button in (self.receive_toggle, self.experimental_toggle, self.lockout_toggle):
+        for button in (self.receive_toggle, self.lockout_toggle):
             button.configure(state='normal' if enabled else 'disabled')
+        self.experimental_toggle.configure(state='normal' if enabled and not self.mobile.profile.uhf else 'disabled')
         selected = self.selected()
         count = self.mobile.count if self.mobile else 0
+        can_add = self.mobile and count < self.mobile.draft_capacity
         available = {
-            'Insert below': count < MAX_DRAFT_CHANNELS, 'Duplicate': count < MAX_DRAFT_CHANNELS,
+            'Insert below': can_add, 'Duplicate': can_add,
             'Delete': count > 1, 'Move up': selected is not None and selected > 1,
             'Move down': selected is not None and selected < count,
             'Edit channel…': selected is not None, 'Bulk edit…': len(self.table.selection()) > 1,
@@ -824,7 +1003,10 @@ class Studio:
                                   tags=('alternate',) if row.number % 2 == 0 else ())
             target = self.save_path or self.path
             source = target.name if target else 'Untitled copy'
-            self.summary.set(f'{source}   ·   {MODEL}   ·   VHF 150–174 MHz   ·   '
+            profile = self.mobile.profile
+            band = 'UHF' if profile.uhf else 'VHF'
+            lower, upper = (hz // 1_000_000 for hz in profile.band)
+            self.summary.set(f'{source}   ·   {profile.model}   ·   {band} {lower}–{upper} MHz   ·   '
                              f'{self.mobile.count} programmed channels')
         elif self.archive:
             for number, receive, transmit in self.uhf_preview:
@@ -836,11 +1018,14 @@ class Studio:
             if self.layout_issue:
                 self.status.set(self.layout_issue)
         self.refresh_accessories()
+        self.refresh_signalling()
         self.refresh_general()
         self.refresh_radio_settings()
-        for button, needs_document in self.toolbar.values():
-            button.configure(state='normal' if not self.busy and
-                             (not needs_document or self.mobile) else 'disabled')
+        for label, (button, needs_document) in self.toolbar.items():
+            enabled = not self.busy and (not needs_document or self.mobile is not None)
+            if label == 'Write radio' and self.mobile and self.mobile.profile.uhf:
+                enabled = False
+            button.configure(state='normal' if enabled else 'disabled')
         if self.table.exists(str(selected)):
             self.table.selection_set(str(selected))
             self.table.focus(str(selected))
@@ -898,10 +1083,13 @@ class Studio:
         preview = ()
         try:
             mobile, issue = open_mobile(archive), ''
-            if mobile is None:
-                preview = preview_uhf_mobile(archive)
         except ValueError as exc:
             mobile, issue = None, str(exc)
+        if mobile is None:
+            try:
+                preview = preview_uhf_mobile(archive)
+            except ValueError:
+                pass
         if new and mobile is None:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
@@ -915,7 +1103,9 @@ class Studio:
         self.allow_reorder.set(False)
         self.save_path = None
         self.saved = b'' if new else bytes(archive.data)
-        self.status.set('New editable copy created from template.' if new else 'Codeplug opened.')
+        self.status.set('New editable copy created from template.' if new else
+                        'UHF archive editing is available. Physical writing awaits hardware verification.'
+                        if mobile and mobile.profile.uhf else 'Codeplug opened.')
         self.refresh(1)
 
     def open_file(self):
@@ -1112,6 +1302,8 @@ class Studio:
 
     def write_radio(self):
         self.require_mobile()
+        if self.mobile.profile.uhf:
+            raise ValueError('UHF radio programming requires hardware verification. Archive editing is available.')
         device = native_write.choose_port(self.port)
         baseline, edited = self.radio_baseline, bytes(self.mobile.data)
         experimental = self.experimental.get()
@@ -1147,6 +1339,7 @@ class Studio:
         for button, _ in self.toolbar.values():
             button.configure(state='disabled')
         self.refresh_accessories()
+        self.refresh_signalling()
         self.refresh_general()
         self.refresh_radio_settings()
         window = tk.Toplevel(self.root)

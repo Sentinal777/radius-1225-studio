@@ -1,5 +1,12 @@
 # Radius 1225 Studio status
 
+## 0.8.0
+
+- Original RSS v4.0 opened an encrypted VHF archive created from a native download and re-saved it with all 640 configuration bytes unchanged.
+- Local/Distance, DTMF system assignment, DTMF timing and dial fields, and phone repertoire editing match controlled VHF RSS archives. Hardware validation of the new signalling fields is pending.
+- Two 450–470 MHz UHF mobile profile layouts support offline channel edits. Five original RSS frequency trials and one alias/display trial match every byte. UHF radio programming awaits model and transport verification on the bench.
+- Quik-Call II and Generic entries are detected and preserved. The original Quik-Call II editor faulted during an XP trial. RX/TX signalling, option-board settings and other incomplete features are tracked in [FEATURE_PARITY.md](FEATURE_PARITY.md).
+
 ## 0.7.0
 
 - Read, edit, write and independently verify now runs from memory. Existing native backups can be programmed on the matching radio without an original archive. Both paths were physically verified. A saved file is checked against a fresh live download, and protected or unsupported differences stop the write.
@@ -26,8 +33,8 @@
 ## Remaining implementation and verification
 
 - USB hardware access remains untested under native Windows 10 and Windows 11.
-- Codeplug layouts and write verification for UHF, additional M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
-- Live channel count changes, scan timing and tone options, and signalling. Original RSS keeps scan-position bits after deletion and prompts for review. Studio instead moves supported scan references with their channels.
+- Bench read and write verification for UHF. Separate profiles and write verification for other M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
+- Quik-Call II, Generic and installed option-board settings. Physical verification of 24-channel layouts and new VHF signalling features remains open.
 - Empty factory templates need model-specific evidence. Creating new files uses a validated reference template and keeps its calibration.
 - Default VHF entries use 150–174 MHz. Experimental RX follows the RSS 140–184 MHz envelope. Tests reject 96.9 MHz even with bench mode enabled.
 

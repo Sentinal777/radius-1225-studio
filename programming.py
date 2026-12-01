@@ -92,6 +92,21 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
             position = old.alias_indices().index(identifier) + 1
             if position != destination:
                 old.move_channel(position, destination)
+    original_systems, original_phones = old.section_bytes()
+    desired_systems, desired_phones = new.section_bytes()
+    if original_systems != desired_systems:
+        previous, systems = old.dtmf_systems(), new.dtmf_systems()
+        if len(previous) != len(systems):
+            descriptions.append(f'DTMF/Phone systems   {len(previous)} → {len(systems)}')
+        fields = (('access', 'Access code'), ('deaccess', 'Deaccess code'),
+                  ('side_tone', 'Sidetone'), ('short_side_tone', 'Short sidetone'),
+                  ('auto_monitor', 'Auto monitor'), ('honor_lockout', 'Honor busy channel lockout'),
+                  ('duration', 'Tone duration'), ('interval', 'Tone interval'),
+                  ('pretime', 'Pretime'), ('pause', 'Pause'))
+        for slot, (before, after) in enumerate(zip(previous, systems), 1):
+            descriptions.extend(f'DTMF system {slot} · {item}'
+                                for item in setting_descriptions(before, after, fields))
+        old.set_dtmf_systems(systems)
     for existing, revised in zip(old.rows(), new.rows()):
         if revised.experimental_rx:
             if existing.rx_hz != revised.rx_hz and not experimental_rx:
@@ -107,7 +122,8 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
                              ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone'),
                              ('bandwidth', 'Bandwidth'), ('power', 'Power'),
                              ('busy_lockout', 'Busy channel lockout'), ('xpand', 'X-Pand'),
-                             ('display', 'Display type')):
+                             ('display', 'Display type'), ('receiver', 'Local/Distance'),
+                             ('phone_system', 'DTMF/Phone system')):
             before, after = getattr(existing, field), getattr(revised, field)
             if before != after:
                 if field.endswith('_hz'):
@@ -120,7 +136,17 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
                         rx_tone=revised.rx_tone, tx_tone=revised.tx_tone,
                         bandwidth=revised.bandwidth, power=revised.power,
                         busy_lockout=revised.busy_lockout, xpand=revised.xpand, display=revised.display,
+                        receiver=revised.receiver, phone_system=revised.phone_system,
                         experimental_rx=experimental_rx)
+    if original_phones != desired_phones:
+        previous, entries = old.phone_entries(), new.phone_entries()
+        if len(previous) != len(entries):
+            descriptions.append(f'Phone repertoire   {len(previous)} → {len(entries)} entries')
+        fields = (('digits', 'Phone number'), ('display', 'LCD display'), ('alias_slot', 'Alias slot'))
+        for slot, (before, after) in enumerate(zip(previous, entries), 1):
+            descriptions.extend(f'Phone entry {slot} · {item}'
+                                for item in setting_descriptions(before, after, fields))
+        old.set_phone_entries(entries)
     old.set_buttons(desired_buttons)
     previous_general, desired_general = old.general_settings(), new.general_settings()
     if previous_general != desired_general:
@@ -197,8 +223,12 @@ def setting_descriptions(before, after, fields):
             return 'Off'
         if type(value) is bool:
             return 'On' if value else 'Off'
-        if attribute in ('hang', 'sample', 'delay'):
+        if attribute == 'duration' and value == 0:
+            return 'Continuous'
+        if attribute in ('hang', 'sample', 'delay', 'duration', 'interval', 'pretime', 'pause'):
             return f'{value * 0.0165:.3f} s'
+        if attribute == 'alias_slot':
+            return value + 1
         return f'{value} s' if attribute == 'timeout' else value
 
     for attribute, label in fields:
@@ -223,6 +253,8 @@ def prepare_write(device, edit_baseline, edited, directory, *, require_current=F
                   experimental_rx=False, allow_reorder=False, layout=()):
     """Validate in-memory edits and reconcile the candidate with a fresh radio read."""
     edit_baseline, edited = (bytes(value[:SIZE]) for value in (edit_baseline, edited))
+    if mobile(edit_baseline).profile.uhf:
+        raise ValueError('UHF radio programming requires hardware verification. Archive editing is available.')
     validated_changes(edit_baseline, edited, allow_accessories=True, experimental_rx=experimental_rx,
                       allow_reorder=allow_reorder, layout=layout)
     if native_write.choose_port(device) != device:
@@ -245,6 +277,8 @@ def prepare_write(device, edit_baseline, edited, directory, *, require_current=F
 
 def program(plan, directory, confirm):
     """Write an explicitly authorized plan and verify a fresh full read."""
+    if mobile(plan.before).profile.uhf:
+        raise ValueError('UHF radio programming requires hardware verification.')
     changes = validated_changes(plan.before, plan.target, allow_accessories=True,
                                 experimental_rx=plan.experimental_rx, allow_reorder=plan.allow_reorder,
                                 layout=plan.layout)

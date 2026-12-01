@@ -8,9 +8,10 @@ import unittest
 from unittest.mock import patch
 
 from channel_csv import export_channels, import_channels
-from m1225 import (HEADER, MODEL, SCAN_BUTTONS, MobileCodeplug, ScanSettings, decode_frequency, encode_frequency,
+from m1225 import (HEADER, MODEL, MOBILE_PROFILES, SCAN_BUTTONS, MobileCodeplug, ScanSettings, decode_frequency, encode_frequency,
                     rss_frequency_entry, tracking_filter)
 from m1225_accessories import (PinSetting, accessory_mode, package_pins, read_pins, store_pins)
+from m1225_signalling import DTMF_DEFAULT, PhoneEntry, decode_dtmf
 import native_read
 import native_write
 from programming import prepare_write, program, validated_changes
@@ -165,6 +166,40 @@ class CodecTests(unittest.TestCase):
                 self.assertEqual(encode_frequency(hz), bytes.fromhex(talk))
                 self.assertEqual(decode_frequency(bytes.fromhex(receive), receive=True), hz)
                 self.assertEqual(decode_frequency(bytes.fromhex(talk)), hz)
+
+    def test_uhf_divider_matches_rss_and_rejects_out_of_range(self):
+        profile = MOBILE_PROFILES[1]
+        for rx, tx, receive, transmit in (
+            (450_000_000, 450_000_000, '82 71 51', '80 c1 8f'),
+            (455_025_000, 460_025_000, '80 d8 f1', '80 28 ef'),
+            (462_562_500, 467_562_500, '82 64 91', '81 b4 8f'),
+            (451_095_000, 451_395_000, '91 7b 31', '93 1f 8f'),
+            (456_345_000, 452_445_000, '93 1e f1', '91 7b 6f'),
+        ):
+            self.assertEqual(encode_frequency(rx, receive=True, profile=profile), bytes.fromhex(receive))
+            self.assertEqual(encode_frequency(tx, profile=profile), bytes.fromhex(transmit))
+        with self.assertRaisesRegex(ValueError, '450–470'):
+            encode_frequency(440_000_000, receive=True, experimental_rx=True, profile=profile)
+
+    def test_signalling_sections_preserve_phone_aliases_through_layout_edits(self):
+        doc = self.document
+        doc.set_buttons((10, 0, 8))
+        original = bytes(doc.data)
+        settings = replace(decode_dtmf(DTMF_DEFAULT), access='12*0#', side_tone=True)
+        doc.set_dtmf_systems((settings,))
+        doc.set_channel(2, phone_system=1, receiver='Local')
+        doc.set_phone_entries((PhoneEntry('0123456789', 'Alias', 2),))
+        self.assertEqual(doc.dtmf_systems(), (settings,))
+        self.assertEqual(doc.archive.raw_record(2)[14], 0x40)
+        self.assertTrue(validated_changes(original, doc.data, allow_accessories=True))
+        alias = doc.alias_names()[2]
+        doc.delete_channel(3)
+        self.assertEqual(doc.alias_names()[2], alias)
+        self.assertEqual(doc.phone_entries()[0].alias_slot, 2)
+        doc.delete_dtmf_system(1)
+        self.assertEqual(doc.channel(2).phone_system, 0)
+        self.assertEqual(len(doc.export()), 700)
+        self.assertEqual(MobileCodeplug(Archive.load(doc.export())).phone_entries(), doc.phone_entries())
 
     def test_band_step_alias_and_atomic_change(self):
         original = self.document.export()

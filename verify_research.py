@@ -84,16 +84,61 @@ def verify_rss4(original_path, samples):
     print(f'{len(fixed_layout_samples) + 4} original XP RSS archive experiments passed.')
 
 
+def verify_signalling_and_uhf(samples):
+    edits = (
+        ('M869FZQ2', 'MLOCAL'), ('MABTN1', 'MDTMF'), ('MDTMF', 'MDTCFG'),
+        ('MDTMF', 'MDTSIDE'), ('MDTMF', 'MDTSHORT'), ('MDTMF', 'MDTAUTO'),
+        ('MDTMF', 'MDTOASS'), ('MDTMF', 'MPHONE1'), ('MDTOASS', 'MPHNALS'),
+        ('MPHNALS', 'MPNUM1'),
+    )
+    for before, after in edits:
+        source, target = (load(samples / f'{name}.450') for name in (before, after))
+        if not validated_changes(source.data, target.data, allow_accessories=True):
+            raise ValueError(f'{after} did not change a verified setting.')
+    assert_payload(load(samples / 'MV07TEST.450'), load(samples / 'MV07RTRP.450'),
+                   'Native archive resaved by original RSS')
+    for name in ('MGENERIC.450', 'M34BASE.099', 'M44BASE.234'):
+        path = samples / name
+        if load(path).export() != path.read_bytes():
+            raise ValueError(f'{name} did not survive the encrypted round trip.')
+    uhf_edits = (
+        ('MUHF1', 455_025_000, 460_025_000), ('MUHF2', 462_562_500, 467_562_500),
+        ('MUHF3', 469_950_000, 450_050_000), ('MUHFREF0', 451_095_000, 451_395_000),
+        ('MUHFREF1', 456_345_000, 452_445_000),
+    )
+    for name, rx_hz, tx_hz in uhf_edits:
+        draft, expected = (load(samples / f'{stem}.234') for stem in ('M44BASE', name))
+        draft.set_channel(1, rx_hz=rx_hz, tx_hz=tx_hz)
+        assert_payload(draft, expected, name)
+    draft = load(samples / 'M44BASE.234')
+    draft.set_channel(1, alias='UHFBENCH', display='Alias')
+    assert_payload(draft, load(samples / 'MUHFALS.234'), 'MUHFALS')
+    small = load(samples / 'M34BASE.099')
+    for slot in range(1, 4):
+        small.duplicate_channel(slot)
+    try:
+        small.duplicate_channel(4)
+    except ValueError as exc:
+        if '1–4 records' not in str(exc):
+            raise
+    else:
+        raise ValueError('The four-channel mobile accepted a fifth channel.')
+    print('10 VHF edits, 6 UHF edits, the original RSS re-save and 3 encrypted round trips passed.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--original', type=Path, required=True)
     parser.add_argument('--samples', type=Path, required=True)
     parser.add_argument('--native', type=Path)
     parser.add_argument('--rss4-samples', type=Path)
+    parser.add_argument('--rss-v08-samples', type=Path)
     args = parser.parse_args()
     verify_experiments(args.original, args.samples)
     if args.rss4_samples:
         verify_rss4(args.original, args.rss4_samples)
+    if args.rss_v08_samples:
+        verify_signalling_and_uhf(args.rss_v08_samples)
     if args.native:
         original = load(args.original)
         native = load(args.native)

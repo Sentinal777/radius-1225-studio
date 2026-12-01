@@ -2,7 +2,7 @@
 
 ## Archive and sections
 
-RSS examples have a 640-byte encrypted block and 60-byte plaintext trailer. The trailer starts with `JKAS01`, a 12-byte model, an 11-byte English date, and a NUL-terminated description. The first ten bytes hold radio identity. Archive byte 16 supplies the salt byte for the rolling cipher. Studio normalizes the salt and header checksum on load. An RSS save restores the original salt and preserves the trailer. A native export writes encrypted data with a nonzero salt and generates the model trailer. Native-generated archives have been round-tripped in Studio and await opening in original RSS.
+RSS examples have a 640-byte encrypted block and 60-byte plaintext trailer. The trailer starts with `JKAS01`, a 12-byte model, an 11-byte English date, and a NUL-terminated description. The first ten bytes hold radio identity. Archive byte 16 supplies the salt byte for the rolling cipher. Studio normalizes the salt and header checksum on load. An RSS save restores the original salt and preserves the trailer. A native export writes encrypted data with a nonzero salt and generates the model trailer. Original RSS v4.0 opened a Studio-generated VHF archive and re-saved its identical 640-byte payload.
 
 For the named-channel M43DGC90J2AA layout, header bytes 10–15 are `0c 02 31 11 15 02`. The native download contains this prefix and its radio identity, while the original RSS trailer independently supplies the model for physical writes.
 
@@ -11,13 +11,14 @@ For the named-channel M43DGC90J2AA layout, header bytes 10–15 are `0c 02 31 11
 | `0x13–0x39` | Protected factory region with zero modulo-256 sum |
 | `0x3a–0x6b` | Configuration with checksum at `0x6b` |
 | `0x6c` onward | `2f`, record count and checksum followed by 15 bytes per channel |
-| After channel records | `5e`, independent alias count and checksum followed by eight ASCII bytes per alias slot |
+| After channel records | Optional signalling and phone repertoire banks, as described below |
+| After signalling and phone banks | Optional `5e` alias bank with independent count and checksum followed by eight ASCII bytes per alias slot |
 | After aliases, when enabled | Three bytes per stored row for Talkaround and a following checksum |
 | `0x26b` onward | Copyright marker and, in an archive, plaintext trailer after `0x280` |
 
 Channel, alias and talkaround sums each include their own checksum. The channel and alias sums also include their section tag and count. The low six bits of record byte 0 reference an alias slot. RSS segment 3 routine `0x0d82` reassociates aliases by calling the segment 2 writer at `0x797e`, which stores the one-based slot minus one through mask `0x3f`. The no-alias value is `0x3f`. The alias table stays in place on a same-count reorder. The three-byte talkaround table is ordered by row.
 
-Studio can stage as many as 24 records when alias usage fits the 640-byte block. The tables must end before `0x26b`. With Talkaround active, the space budget is 7 bytes of headers and checksums plus 18 bytes per channel and 8 per alias. With Talkaround disabled, the budget is 6 bytes plus 15 per channel and 8 per alias. The big-endian used length starts at `0x5c`, the absolute alias pointer at `0x67`, and the absolute Talkaround pointer at `0x69`. The latter is zero when Talkaround is disabled. Byte `0x42` bit `0x04` controls Talkaround carrier squelch and is separate from table presence. Bit `0x01` sets the 24-channel capacity. Physical insertion and deletion verified counts 19 and 20. The planner limits live edits to the active capacity and reconstructs the layout from the current baseline.
+Studio can stage as many as 24 records on the applicable mobile layouts when all tables fit the 640-byte block. The tables must end before `0x26b`. With an alias bank present, headers and checksums use 7 bytes with Talkaround or 6 bytes without. Channel storage is 18 bytes per channel with Talkaround or 15 bytes without, with 8 per alias. If present, the signalling and phone banks consume additional space. The big-endian used length starts at `0x5c`, the absolute alias pointer at `0x67`, and the absolute Talkaround pointer at `0x69`. An absent table has a zero pointer. Byte `0x42` bit `0x04` controls Talkaround carrier squelch and is separate from table presence. Bit `0x01` sets the 24-channel capacity. Physical insertion and deletion verified counts 19 and 20. The planner limits live edits to the active capacity and reconstructs the layout from the current baseline.
 
 ## VHF synthesizer
 
@@ -83,13 +84,21 @@ The radio-wide descriptor initializer in RSS DLL segment 2 at `0x9821–0xac9b` 
 
 Function codes use the low nibble. Outputs encode 0 Unassigned, 1 External Alarm, 2 PL/DPL-qualified carrier detect, and 3 raw carrier detect. Inputs encode 0 Unassigned, 1 External PTT, 2 I/O Hook, 3 RX Audio Mute, and 4 Public Address on this mobile. The active-high mask is `0x40`, input debounce is `0x20`, and bidirectional pins use `0x80` for output. Byte `0x52` low nibble selects General I/O `1`, Remote `2`, Phone Patch `3`, and Public Address `8`. `0x80` indicates custom pin assignments. The package and pin constants also appear in the segment 2 routines rooted at `0xae04`, `0xb080`, `0xb7f4`, and `0xba70`.
 
-## Signalling investigation
+## Signalling and phone repertoire
 
-RSS segment 2 initializer `0x70a0–0x72a8` accesses three assignment fields in record byte `14`, with masks `0x07`, `0x38` and `0xc0`. Its data tables link to names for None, Generic, QCII, MDC-1200 and DTMF/Phone. The initial VHF archive has no active system assignments. The display or applicability of each system and the surrounding records need nonempty archives before write support. Local/Distance has a separate table in segment 10 near `0x0b0c`. Its raw per-row location has yet to be established.
+RSS segment 2 initializer `0x70a0–0x72a8` reads RX signalling, TX signalling and phone assignments from channel record byte 14, with masks `0x07`, `0x38` and `0xc0`. In a DTMF-only bank, the high two bits are the one-based phone system number. Zero leaves the channel unassigned. A transmit frequency is required. Channel record byte 11 mask `0x10` sets Local when set and Distance when clear. A mobile option button assigned to Local/Distance overrides the channel setting.
 
-## Evidence for later model work
+The absolute big-endian pointer at `0x61` locates a signalling bank. The bank contains tag `0x5a`, record count, checksum and 22 bytes per system. The byte sum including the header and checksum is zero modulo 256. Record type is byte 0. DTMF/Phone is `0x29`, Quik-Call II is `0x2b` and Generic is `0x2d`. RSS offers the latter two in the M1225 Type menu. Mixed banks and non-DTMF records have preservation coverage.
 
-Both UHF M1225 training examples decode their first RX and TX words to 450 MHz using prescaler 12 and low-side 44.85 MHz RX injection. Their trailer identifies the model independently. They have one channel each and differ from the named-channel VHF block structure. This verifies a useful UHF decoder test vector. Reference selection, per-model ranges, other settings and physical writes need further samples.
+DTMF record bytes 2, 3, 16 and 17 hold pause, pretime, tone duration and interval in 16.5 ms steps. Tone duration zero means continuous. Byte 5 masks `0x40` and `0x20` hold sidetone and short sidetone. Byte 19 masks `0x80` and `0x10` hold auto monitor and the busy-channel lockout setting. Bytes 8–11 and 12–15 hold the access and deaccess strings. Dial nibbles 1–9 store those digits, `a` stores 0, `b` stores *, `c` stores # and `f` pads the string.
+
+The pointer at `0x63` locates a phone repertoire bank with tag `0x40` and 10-byte records. Byte 0 high bits select entry number `0x00`, alias `0x40` or phone number `0xc0`. Low bits select an alias when Alias is enabled. Byte 1 records the digit count, and bytes 2–9 hold up to 16 packed dial characters. Channel edits preserve repertoire alias indexes. RSS requires a Phone Repertoire button and a DTMF-assigned channel to use the list on the radio.
+
+## UHF mobile layouts
+
+The M44DGC90J2AA and M34DGC90E2AA training files identify their layouts by archive trailer and six-byte payload signature. Both can omit the alias bank entirely. The four-channel model demonstrates the optional Talkaround words following channel records directly when the alias bank is absent.
+
+Both editors use low-side 44.85 MHz RX injection and prescaler 12 for RX and TX. The six controlled M44DGC90J2AA exports confirm the 2.1 MHz reference, including frequencies for which the VHF algorithm chooses a different selector. The UHF TX filter table has 3.6 MHz steps centered on the model's filter bins. The encoder keeps the original RX tracking-filter bits and applies the 12.5 kHz RX spur threshold. Frequency editing is bounded to 450–470 MHz for these profiles.
 
 ## Experimental RX and the RSS Shift key
 

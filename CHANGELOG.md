@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0
+
+- Added VHF per-channel Local/Distance and DTMF/Phone assignment, plus editors for DTMF settings and phone repertoire entries.
+- Displayed existing Generic and Quik-Call II system types, and preserved their original records.
+- Added offline channel editing for two confirmed UHF model layouts, including anonymous channel tables and a four-channel capacity limit.
+- Verified VHF encrypted export in original RSS v4.0 and matched six controlled UHF offline edits byte for byte.
+
 ## 0.7.0
 
 - Program in-memory edits and restore supported native BIN files with fresh backups, model and identity checks, and independent readback.

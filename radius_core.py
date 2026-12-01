@@ -7,6 +7,7 @@ import re
 
 SIZE=640
 OFF=0x6c
+MAX_MOBILE_CHANNELS=24
 STEPS=(6250,5000,3750,2500)
 PROFILES={'UHF': (128,44850000,400000000,520000000),
           'VHF': (64,-44850000,136000000,174000000)}
@@ -82,7 +83,7 @@ class Archive:
         model,family,band,description=identify(b)
         valid=[k for k in (15,16) if n>=1 and OFF+3+k*n<=SIZE and b[OFF+2]==channel_crc(b,k)]
         if native:
-            if not 1<=n<=24: raise ValueError('Unsupported native codeplug record count.')
+            if not 1<=n<=MAX_MOBILE_CHANNELS: raise ValueError('Unsupported native codeplug record count.')
             stride=15
         elif family in ('M1225','P1225'): stride=15
         elif family=='R1225': stride=16

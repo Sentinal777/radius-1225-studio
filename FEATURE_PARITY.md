@@ -16,7 +16,7 @@ This inventory uses the installed RSS v4.0 menus and `1225.HLP` topics, the supp
 | RSS item | Status | Studio coverage |
 | --- | --- | --- |
 | Read Archive File, Save Archive File, archive directory selection | O | Original encrypted archives reopen and save with their original metadata. |
-| Write a new RSS archive from a native read | V | Encrypted 700-byte export rebuilt from the native payload with the documented archive trailer. |
+| Write a new RSS archive from a native read | O | Original RSS v4.0 loaded the generated VHF archive and re-saved an exact 640-byte payload. |
 | Read Radio, select COM port, program radio | P | Native handshake, baud change, exact readback and reviewed in-memory write. |
 | Computer Configuration, RIB/COM selection | O | Tested PL2303 detection and manual port selection. Other RIB configurations await protocol evidence. |
 | Clone Codeplug across radio identities | R | Native restoration is supported for the original serial number. Clone behavior requires separate mapping and protected-region analysis. |
@@ -37,8 +37,9 @@ This inventory uses the installed RSS v4.0 menus and `1225.HLP` topics, the supp
 | Configured capacity (20/24) | O | Decoder reads the original setting and live layout writing respects it. Counts 21–24 remain unverified on hardware. |
 | RSS Shift-key extension | P | 149.975 and 174.025 MHz survived write and restart. Actual RF lock and sensitivity require measurement. |
 | Display Type Alias/Default, X-Pand | P | Codeplug storage verified for both fields. |
-| Local/Distance | R | Original choice table located. The per-mode raw location awaits a controlled comparison. |
-| RX and TX Signalling System, Phone System, SelCall Option Board | R | Three assignment masks identified. Applicability depends on the system table, installed board and TX availability. |
+| Local/Distance | O | Per-channel setting matches RSS. A Local/Distance option button overrides the per-channel choice. |
+| Phone System | O | Assigns DTMF/Phone to a transmit-capable channel. Original RSS comparison matches. |
+| RX and TX Signalling System, SelCall Option Board | R | Assignment masks are known. Valid RX and TX choices and option-board gating require separate samples. |
 | Automatic Power Adjust, Battery Saver, portable Channel Type and VOX | U | Portable features. |
 | Mode time-out timer, repeater/base alias and call modes | U | Per-mode timer applies to repeater/base. The M1225 has a radio-wide timer. |
 
@@ -81,13 +82,14 @@ This inventory uses the installed RSS v4.0 menus and `1225.HLP` topics, the supp
 
 | RSS item | Status | Studio coverage |
 | --- | --- | --- |
-| Signalling list, add/delete/copy, RX/TX assignment and references | R | System records and channel indexes require controlled samples with nonempty system tables. |
+| Signalling list, add/delete, DTMF assignment and references | O | Checksummed system table, DTMF-only bank editing and assignment remapping on DTMF deletion. Other system types are preserved. |
+| Copy signalling systems and edit mixed banks | R | Mixed-bank indexes and type-specific references need additional comparisons. |
 | Quik-Call II | R | Help lists call format, call type, ID tones, signalling squelch, PL/DPL required, PTT disables signalling squelch, alert/conversation reset, alarm, horn/lights and their timers. Some repeater functions are model-specific. |
-| DTMF / Phone system | R | Help lists access/deaccess codes, pretime, pause, tone duration/interval, TX/phone hang, auto monitor, sidetones, type and BCL/PL override. |
-| Generic signalling, number of bytes, radio ID, MDC-1200 | R | The DLL contains a shared signalling name table that includes MDC-1200. An editable MDC system on this model still needs an option-matched sample. |
+| DTMF / Phone system | O | Access/deaccess, pretime, pause, tone duration/interval, auto monitor, sidetone, short sidetone and busy-channel lockout match controlled archives. TX/phone hang, type and any PL override remain open. |
+| Generic signalling, number of bytes, radio ID, MDC-1200 | R | Generic system tag and payload preserved in round-trip tests. The DLL lists MDC-1200, which was absent from the available M1225 system choices. |
 | Simple SelCall option board and per-mode enable | R | Requires correct board type and compatible systems. |
-| Phone List and LCD Phone Display | R | Phone repertoire button is mapped. List contents, editing and channel assignment need nonempty samples. |
+| Phone List and LCD Phone Display | O | Phone entries and display modes (entry, number, alias) are editable. Original RSS verifies list bytes, button and channel requirements. |
 
-Model-specific follow-up covers UHF M1225 first, followed by four-channel M1225, P1225 and R1225. Six original training files are recognized for inspection. Two UHF M1225 layouts have read-only RX and TX preview. Applying the VHF writer to other models requires independent proof of the layout, identity, admissible fields and transport.
+UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing. The first model has controlled frequency, alias and display comparisons. The second has verified layout recognition, a lossless encrypted round trip and a four-channel limit. UHF native programming requires independent bench proof of the layout, identity, supported settings and transport. The P1225 and R1225 training files remain available for inspection.
 
 Motorola operator documentation corroborates mobile buttons and scan behavior. [Motorola M1225 Operator Guide](https://www.ccnvares.org/.mres/Motorola_m1225_operator_guide.pdf)
