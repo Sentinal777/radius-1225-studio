@@ -7,7 +7,7 @@ from m1225 import MobileCodeplug, UNSET
 from radius_core import Archive, mhz_to_hz
 
 COLUMNS = ('Location', 'Name', 'Frequency', 'Duplex', 'Offset', 'TXFrequency', 'Tone',
-           'rToneFreq', 'cToneFreq', 'DtcsCode', 'DtcsPolarity', 'RxDtcsCode', 'CrossMode')
+           'rToneFreq', 'cToneFreq', 'DtcsCode', 'DtcsPolarity', 'RxDtcsCode', 'CrossMode', 'Mode')
 
 
 def tone_type(value):
@@ -89,6 +89,7 @@ def export_channels(rows, file):
             'Offset': f'{tx / 1_000_000:.6f}' if split else '0.000000',
             'TXFrequency': '' if tx is None else f'{tx / 1_000_000:.6f}',
             **tone_columns(row.tx_tone, row.rx_tone),
+            'Mode': 'NFM' if row.bandwidth == 'Narrow' else 'FM',
         })
 
 
@@ -129,13 +130,15 @@ def import_channels(codeplug, file):
             location = int(row['Location'])
             if location in seen:
                 raise ValueError('Duplicate channel location.')
-            if (row.get('Mode') or 'FM').strip().upper() != 'FM':
-                raise ValueError('CSV modulation and bandwidth changes are unsupported.')
+            modes = {'FM': 'Wide', 'NFM': 'Narrow', '': UNSET}
+            mode = (row.get('Mode') or '').strip().upper()
+            if mode not in modes:
+                raise ValueError('Channel CSV mode accepts FM and NFM.')
             receive = mhz_to_hz(row['Frequency'])
             transmit = parse_tx(row, receive)
             tx_tone, rx_tone = parse_tones(row)
             candidate.set_channel(location, alias=row.get('Name', UNSET), rx_hz=receive,
-                                  tx_hz=transmit, rx_tone=rx_tone, tx_tone=tx_tone)
+                                  tx_hz=transmit, rx_tone=rx_tone, tx_tone=tx_tone, bandwidth=modes[mode])
             seen.add(location)
         except (ValueError, TypeError, AttributeError) as exc:
             raise ValueError(f'CSV row {reader.line_num}. {exc}') from exc

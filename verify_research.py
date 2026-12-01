@@ -55,13 +55,45 @@ def verify_experiments(original_path, samples):
     print('Nine controlled archive payloads and the lossless archive round trip passed.')
 
 
+def verify_rss4(original_path, samples):
+    fixed_layout_samples = (
+        'MABTN1', 'MBBTN1', 'MBHILO', 'MBLTEST', 'MBMON', 'MBPHONE', 'MBVOL', 'MBWTEST',
+        'MCBTN1', 'MPRITEST', 'MPWTEST', 'MSCANTST', 'MSCN19', 'MSNOPRI', 'MSSCAN',
+        'MSDUAL', 'MSCANOFF',
+    )
+    base = load(original_path)
+    for name in fixed_layout_samples:
+        actual = load(samples / f'{name}.450')
+        if not validated_changes(base.data, actual.data, allow_accessories=True):
+            raise ValueError(f'{name} did not change any verified setting.')
+    no_talk = load(samples / 'MABTN1.450')
+    for name, frequency in (('MSHIFT', 174_025_000), ('MSHIFTLO', 149_975_000)):
+        actual = load(samples / f'{name}.450')
+        if (actual.talk_enabled or actual.channel(7).rx_hz != frequency
+                or actual.channel(7).tx_hz is not None):
+            raise ValueError(f'{name} did not store the expected receive-only configuration.')
+        validated_changes(no_talk.data, actual.data, allow_accessories=True, experimental_rx=True)
+    capacity = load(samples / 'MCAP24.450')
+    if capacity.capacity != 24 or base.capacity != 20:
+        raise ValueError('Unexpected RSS capacity setting.')
+    expected = load(samples / 'MDELTEST.450')
+    base.delete_channel(7)
+    # RSS retains position bits. Studio deliberately keeps scan membership with the moved channels.
+    base.set_scan(expected.scan_settings())
+    assert_payload(base, expected, 'MDELTEST')
+    print(f'{len(fixed_layout_samples) + 4} original XP RSS archive experiments passed.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--original', type=Path, required=True)
     parser.add_argument('--samples', type=Path, required=True)
     parser.add_argument('--native', type=Path)
+    parser.add_argument('--rss4-samples', type=Path)
     args = parser.parse_args()
     verify_experiments(args.original, args.samples)
+    if args.rss4_samples:
+        verify_rss4(args.original, args.rss4_samples)
     if args.native:
         original = load(args.original)
         native = load(args.native)

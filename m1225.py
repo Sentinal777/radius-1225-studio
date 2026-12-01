@@ -20,6 +20,25 @@ FILTER_EDGES = (
 )
 RECEIVE_ONLY = b'\xff' * 3
 COPYRIGHT_OFFSET = 0x26b
+CODEPLUG_BASE = 0x2d80
+USED_LENGTH = 0x5c
+ALIAS_POINTER = 0x67
+TALK_POINTER = 0x69
+TALK_FLAG_OFFSET = 0x42
+TALK_FLAG = 0x04
+CAPACITY_FLAG = 0x01
+BUTTON_OFFSETS = (0x3f, 0x40, 0x41)
+BUTTON_FUNCTIONS = {
+    0: 'Unassigned', 4: 'Volume Set', 8: 'LCD Backlight', 9: 'Talkaround',
+    10: 'Local/Distance', 12: 'Phone Repertoire', 18: 'High/Low Power', 0x83: 'Monitor/Volume Set',
+}
+SCAN_MASKS = (0x4d, 0x4c, 0x4b)
+SCAN_FLAGS = 0x49
+SCAN_BUTTON_CODE = 0x3e
+SCAN_SAMPLE = 0x47
+SCAN_PRIORITY = 0x4f
+SCAN_SECONDARY = 0x4e
+SCAN_BUTTONS = ('Scan / Nuisance Delete', 'Programmable Scan / Nuisance Delete', 'Unassigned')
 MAX_DRAFT_CHANNELS = 24
 ALIAS_INDEX_MASK = 0x3f
 NO_ALIAS = ALIAS_INDEX_MASK
@@ -139,10 +158,21 @@ class Channel:
     tx_hz: int | None
     rx_tone: str
     tx_tone: str
+    bandwidth: str
+    power: str
+    busy_lockout: bool
 
     @property
     def experimental_rx(self):
         return not in_band(self.rx_hz)
+
+
+@dataclass(frozen=True)
+class ScanSettings:
+    members: tuple[int, ...]
+    priority: int | None
+    button: str
+    dual: bool = False
 
 
 class MobileCodeplug:
@@ -180,30 +210,50 @@ class MobileCodeplug:
     def talk_checksum(self):
         return self.talk_start + 3 * self.count
 
+    @property
+    def talk_enabled(self):
+        return bool(self.data[TALK_FLAG_OFFSET] & TALK_FLAG)
+
+    @property
+    def capacity(self):
+        return MAX_DRAFT_CHANNELS if self.data[TALK_FLAG_OFFSET] & CAPACITY_FLAG else 20
+
+    @property
+    def used_length(self):
+        return self.talk_checksum + 1 if self.talk_enabled else self.talk_start
+
     def validate(self):
         data = self.data
         alias = self.alias_header
+        expected_pointers = (
+            (USED_LENGTH, self.used_length),
+            (ALIAS_POINTER, CODEPLUG_BASE + alias),
+            (TALK_POINTER, CODEPLUG_BASE + self.talk_start if self.talk_enabled else 0),
+        )
         if (data[alias] != 0x5e or self.alias_count >= NO_ALIAS
-                or self.talk_checksum >= COPYRIGHT_OFFSET
-                or any(value != 0xff for value in data[self.talk_checksum + 1:COPYRIGHT_OFFSET])):
+                or self.talk_enabled != (9 in self.button_codes())
+                or self.used_length > COPYRIGHT_OFFSET
+                or any(int.from_bytes(data[offset:offset + 2], 'big') != value
+                       for offset, value in expected_pointers)
+                or any(value != 0xff for value in data[self.used_length:COPYRIGHT_OFFSET])):
             raise ValueError('Unrecognized alias or talkaround layout.')
         if not all(32 <= value <= 126 for value in data[self.alias_start:self.talk_start]):
             raise ValueError('Alias table contains unsupported characters.')
         if (data[18] != header_crc(data) or data[OFF + 2] != channel_crc(data, 15)
                 or sum(data[0x13:0x3a]) & 255 or sum(data[0x3a:0x6c]) & 255
                 or sum(data[alias:self.talk_start]) & 255
-                or sum(data[self.talk_start:self.talk_checksum + 1]) & 255):
+                or sum(data[self.talk_start:self.used_length]) & 255):
             raise ValueError('A codeplug checksum failed.')
         for row in self.rows():
             talk = self.talk_frequency(row.number)
             if row.experimental_rx:
                 check_experimental_rx(row.rx_hz)
-                if row.tx_hz is not None or not in_band(talk):
-                    raise ValueError(f'Experimental channel {row.number} requires disabled TX and an in-band talkaround word.')
+                if row.tx_hz is not None or (self.talk_enabled and not in_band(talk)):
+                    raise ValueError(f'Experimental channel {row.number} requires disabled TX and safe talkaround.')
             else:
                 if row.tx_hz is not None:
                     check_band(row.tx_hz)
-                if talk != row.rx_hz:
+                if self.talk_enabled and talk != row.rx_hz:
                     raise ValueError(f'Talkaround frequency disagrees with channel {row.number} RX.')
 
     def alias_position(self, number):
@@ -220,7 +270,7 @@ class MobileCodeplug:
 
     def talk_frequency(self, number):
         offset = self.talk_position(number)
-        return decode_frequency(self.data[offset:offset + 3])
+        return decode_frequency(self.data[offset:offset + 3]) if self.talk_enabled else None
 
     def channel(self, number):
         record = self.archive.raw_record(number)
@@ -228,13 +278,85 @@ class MobileCodeplug:
         alias = bytes(self.data[offset:offset + 8]).decode('ascii').rstrip() if offset is not None else ''
         return Channel(number, alias,
                        decode_frequency(record[1:4], receive=True), decode_frequency(record[4:7]),
-                       decode_tone(record, receive=True), decode_tone(record, receive=False))
+                       decode_tone(record, receive=True), decode_tone(record, receive=False),
+                       'Narrow' if record[13] & 0x08 else 'Wide',
+                       'High' if record[11] & 0x80 else 'Low', bool(record[12] & 0x80))
 
     def rows(self):
         return [self.channel(number) for number in range(1, self.count + 1)]
 
+    def scan_settings(self):
+        data = self.data
+        flags = data[SCAN_FLAGS]
+        priority_mode = flags & 0xc0
+        priority = data[SCAN_PRIORITY] if priority_mode else None
+        if (priority_mode == 0xc0 or data[SCAN_SECONDARY] != 0xff
+                or (priority is not None and not 1 <= priority <= self.count)):
+            raise ValueError('This archive uses an unsupported scan priority configuration.')
+        if data[SCAN_BUTTON_CODE] not in (0, 0x85):
+            raise ValueError('This archive uses an unsupported Scan button assignment.')
+        members = tuple(number for number in range(1, self.count + 1)
+                        if data[SCAN_MASKS[(number - 1) // 8]] & (1 << ((number - 1) % 8)))
+        button = SCAN_BUTTONS[bool(flags & 0x10)] if data[SCAN_BUTTON_CODE] else SCAN_BUTTONS[2]
+        return ScanSettings(members, priority, button, priority_mode == 0x80)
+
+    def _store_scan(self, data, settings, count):
+        prior = self.scan_settings()
+        if (settings.button not in SCAN_BUTTONS
+                or any(type(number) is not int or not 1 <= number <= count for number in settings.members)
+                or (settings.dual and settings.priority is None)
+                or (settings.priority is not None and
+                    (type(settings.priority) is not int or not 1 <= settings.priority <= count))):
+            raise ValueError('Select programmed channels and a supported Scan button function.')
+        for index in range(max(self.count, count)):
+            offset = SCAN_MASKS[index // 8]
+            mask = 1 << (index % 8)
+            active = index + 1 in settings.members and index + 1 != settings.priority
+            data[offset] = (data[offset] & ~mask) | (mask if active else 0)
+        if settings.priority != prior.priority:
+            data[SCAN_PRIORITY] = 0xff if settings.priority is None else settings.priority
+            if settings.priority is None:
+                data[SCAN_SAMPLE] = 0xff
+            elif prior.priority is None:
+                data[SCAN_SAMPLE] = 0x37
+        priority_flag = 0x80 if settings.dual else (0x40 if settings.priority is not None else 0)
+        button_flag = 0x10 if settings.button == SCAN_BUTTONS[1] else 0
+        data[SCAN_FLAGS] = (data[SCAN_FLAGS] & ~0xd0) | priority_flag | button_flag
+        data[SCAN_BUTTON_CODE] = 0 if settings.button == SCAN_BUTTONS[2] else 0x85
+
+    def set_scan(self, settings):
+        if settings != self.scan_settings():
+            draft = bytearray(self.data)
+            self._store_scan(draft, settings, self.count)
+            draft[0x6b] = -sum(draft[0x3a:0x6b]) & 255
+            self.data[:] = draft
+
+    def button_codes(self):
+        return tuple(self.data[offset] for offset in BUTTON_OFFSETS)
+
+    def set_buttons(self, codes):
+        prior = self.button_codes()
+        if codes == prior:
+            return
+        if len(codes) != len(prior) or any(code != old and code not in BUTTON_FUNCTIONS
+                                          for old, code in zip(prior, codes)):
+            raise ValueError('Select supported A, B and C button functions.')
+        assigned = tuple(code for code in codes if code)
+        if len(set(assigned)) != len(assigned):
+            raise ValueError('Assign each button function at most once.')
+        with_talk = 9 in codes
+        channels = self._stored_channels()
+        if with_talk and not self.talk_enabled:
+            if any(row.experimental_rx for row in self.rows()):
+                raise ValueError('Return experimental frequencies to the standard band before enabling Talkaround.')
+            channels = [(record, encode_frequency(row.rx_hz)) for (record, _), row
+                        in zip(channels, self.rows())]
+        candidate = self._stage_channels(channels, self._aliases(), button_codes=codes)
+        self.data[:] = candidate.data
+
     def set_channel(self, number, *, alias=UNSET, rx_hz=UNSET, tx_hz=UNSET,
-                    rx_tone=UNSET, tx_tone=UNSET, experimental_rx=False):
+                    rx_tone=UNSET, tx_tone=UNSET, bandwidth=UNSET, power=UNSET,
+                    busy_lockout=UNSET, experimental_rx=False):
         original = self.channel(number)
         record = bytearray(self.archive.raw_record(number))
         if alias is not UNSET:
@@ -252,10 +374,11 @@ class MobileCodeplug:
                 raise ValueError('Enable Experimental RX before entering an out-of-band frequency.')
         if updated_rx != original.rx_hz:
             record[1:4] = encode_frequency(updated_rx, receive=True, experimental_rx=extended)
-            if not extended:
+            if self.talk_enabled and not extended:
                 talk = encode_frequency(updated_rx)
             record[12] = (record[12] & ~0x40) | (0x40 if receive_spur(updated_rx) else 0)
-            record[13] = (record[13] & 0xf8) | tracking_filter(updated_rx)
+            if not extended:
+                record[13] = (record[13] & 0xf8) | tracking_filter(updated_rx)
         if tx_hz is not UNSET and tx_hz != original.tx_hz:
             record[4:7] = encode_frequency(tx_hz)
             filt = tracking_filter(tx_hz) if tx_hz is not None else 0
@@ -264,6 +387,18 @@ class MobileCodeplug:
             set_tone(record, rx_tone, receive=True)
         if tx_tone is not UNSET and tx_tone != original.tx_tone:
             set_tone(record, tx_tone, receive=False)
+        if bandwidth is not UNSET:
+            if bandwidth not in ('Wide', 'Narrow'):
+                raise ValueError('Select wide or narrow channel spacing.')
+            record[13] = (record[13] & ~0x08) | (0x08 if bandwidth == 'Narrow' else 0)
+        if power is not UNSET:
+            if power not in ('High', 'Low'):
+                raise ValueError('Select high or low power.')
+            record[11] = (record[11] & ~0x80) | (0x80 if power == 'High' else 0)
+        if busy_lockout is not UNSET:
+            if type(busy_lockout) is not bool:
+                raise ValueError('Busy channel lockout must be on or off.')
+            record[12] = (record[12] & ~0x80) | (0x80 if busy_lockout else 0)
         alias_changed = alias is not UNSET and alias != original.alias
         if not alias_changed and record == self.archive.raw_record(number) and talk is None:
             return
@@ -301,7 +436,8 @@ class MobileCodeplug:
         records = []
         for number in range(1, self.count + 1):
             talk = self.talk_position(number)
-            records.append((self.archive.raw_record(number), bytes(self.data[talk:talk + 3])))
+            word = bytes(self.data[talk:talk + 3]) if self.talk_enabled else b''
+            records.append((self.archive.raw_record(number), word))
         return records
 
     def _aliases(self):
@@ -320,12 +456,14 @@ class MobileCodeplug:
             remapped.append((bytes((new,)) + record[1:], talk))
         return remapped, [aliases[index] for index in kept]
 
-    def _stage_channels(self, channels, aliases):
+    def _stage_channels(self, channels, aliases, *, button_codes=None, order=None):
         count = len(channels)
         if not 1 <= count <= MAX_DRAFT_CHANNELS:
             raise ValueError(f'This archive draft supports 1–{MAX_DRAFT_CHANNELS} records.')
         storage = COPYRIGHT_OFFSET - OFF
-        alias_budget = (storage - 7 - count * 18) // 8
+        with_talk = self.talk_enabled if button_codes is None else 9 in button_codes
+        required = 6 + 15 * count + (3 * count + 1 if with_talk else 0)
+        alias_budget = (storage - required) // 8
         if len(aliases) > alias_budget:
             channels, aliases = self._compact_aliases(channels, aliases)
         if len(aliases) > alias_budget:
@@ -337,10 +475,30 @@ class MobileCodeplug:
         sections = b''.join((
             header, bytes((-(sum(header) + sum(records)) & 255,)), records,
             alias_header, bytes((-(sum(alias_header) + sum(alias_bytes)) & 255,)), alias_bytes,
-            talk, bytes((-sum(talk) & 255,)),
+            talk + bytes((-sum(talk) & 255,)) if with_talk else b'',
         ))
         raw = bytearray(self.data)
+        if button_codes is not None:
+            for offset, code in zip(BUTTON_OFFSETS, button_codes):
+                raw[offset] = code
         raw[OFF:COPYRIGHT_OFFSET] = sections.ljust(storage, b'\xff')
+        alias_offset = OFF + 3 + len(records)
+        talk_offset = alias_offset + 3 + len(alias_bytes)
+        raw[TALK_FLAG_OFFSET] = (raw[TALK_FLAG_OFFSET] & ~TALK_FLAG) | (TALK_FLAG if with_talk else 0)
+        if count > self.capacity:
+            raw[TALK_FLAG_OFFSET] |= CAPACITY_FLAG
+        for offset, value in ((USED_LENGTH, OFF + len(sections)),
+                              (ALIAS_POINTER, CODEPLUG_BASE + alias_offset),
+                              (TALK_POINTER, CODEPLUG_BASE + talk_offset if with_talk else 0)):
+            raw[offset:offset + 2] = value.to_bytes(2, 'big')
+        if order is not None:
+            settings = self.scan_settings()
+            positions = {original: number for number, original in enumerate(order, 1)}
+            priority = positions.get(settings.priority)
+            self._store_scan(raw, ScanSettings(tuple(positions[number] for number in settings.members
+                                                    if number in positions),
+                                               priority, settings.button, settings.dual and priority is not None), count)
+        raw[0x6b] = -sum(raw[0x3a:0x6b]) & 255
         return MobileCodeplug(Archive.load(raw))
 
     def _insert(self, position, source, *, duplicate):
@@ -352,11 +510,13 @@ class MobileCodeplug:
         if not duplicate:
             record = bytes(((record[0] & ~ALIAS_INDEX_MASK) | NO_ALIAS,)) + record[1:]
         channels.insert(position - 1, (record, talk))
-        candidate = self._stage_channels(channels, self._aliases())
+        order = list(range(1, self.count + 1))
+        order.insert(position - 1, None)
+        candidate = self._stage_channels(channels, self._aliases(), order=order)
         if not duplicate:
             rx = self.channel(source).rx_hz
             if not in_band(rx):
-                rx = self.talk_frequency(source)
+                rx = self.talk_frequency(source) or BAND[0]
             candidate.set_channel(position, rx_hz=rx, tx_hz=None, rx_tone='None', tx_tone='None')
         self.data[:] = candidate.data
         return position
@@ -371,8 +531,17 @@ class MobileCodeplug:
     def delete_channel(self, number):
         self.archive.position(number)
         channels = self._stored_channels()
-        channels.pop(number - 1)
-        self.data[:] = self._stage_channels(channels, self._aliases()).data
+        aliases = self._aliases()
+        removed, _ = channels.pop(number - 1)
+        slot = removed[0] & ALIAS_INDEX_MASK
+        if slot != NO_ALIAS and all(record[0] & ALIAS_INDEX_MASK != slot for record, _ in channels):
+            aliases.pop(slot)
+            for position, (record, talk) in enumerate(channels):
+                index = record[0] & ALIAS_INDEX_MASK
+                if slot < index < NO_ALIAS:
+                    channels[position] = (bytes((record[0] - 1,)) + record[1:], talk)
+        order = [position for position in range(1, self.count + 1) if position != number]
+        self.data[:] = self._stage_channels(channels, aliases, order=order).data
         return min(number, self.count)
 
     def move_channel(self, number, destination):
@@ -380,7 +549,9 @@ class MobileCodeplug:
         self.archive.position(destination)
         channels = self._stored_channels()
         channels.insert(destination - 1, channels.pop(number - 1))
-        self.data[:] = self._stage_channels(channels, self._aliases()).data
+        order = list(range(1, self.count + 1))
+        order.insert(destination - 1, order.pop(number - 1))
+        self.data[:] = self._stage_channels(channels, self._aliases(), order=order).data
         return destination
 
     def export(self):

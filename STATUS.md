@@ -2,11 +2,10 @@
 
 ## 0.6.0 bench development
 
-- The expanded VHF writer stored all reviewed target bytes in five physical tests, including alias, frequency, tone, out-of-band RX, a same-count swap, and its alias correction.
-- The alias-table index is now decoded from the low six channel-record bits. Reordering keeps aliases in their independent table. Draft insertion, deletion, duplication and reordering rebuild every affected section and checksum, preserve factory regions, and enforce the true shared channel and alias size budget.
-- RSS Shift-key disassembly establishes the 140–184 MHz entry envelope for the VHF M1225. Optional bench mode enables only experimental RX on an existing receive-only row, with primary TX disabled and the talkaround word held in band.
-- The radio retained 149.975 MHz and 174.025 MHz after automatic restart. Tuning, lock and receive sensitivity require RF instrumentation and remain unmeasured.
-- Live count changes, scan membership and priority encoding, bandwidth, power, and button assignments remain under investigation. These features need controlled original-RSS fixtures or further disassembly before enablement.
+- The expanded VHF writer matched every byte after restart in six physical tests. The final test wrote channel spacing, power, busy channel lockout, scan membership and the A button, and removed the Talkaround table.
+- Draft insertion, deletion, duplication and reordering rebuild affected sections and checksums. Scan membership and priority follow existing channels through layout changes. Same-count reordering is supported in bench mode for rows with unique assigned alias indexes. Live channel count changes remain unvalidated.
+- Twenty-one original XP RSS 4.0 archive experiments cover channel options, scan, buttons, optional Talkaround, capacity, deletion, and Shift-key RX entry. The confirmed 140–184 MHz entry envelope comes from the original model range check and Shift modifier. Studio requires an existing receive-only row for experimental RX.
+- The test radio retained 149.975 MHz and 174.025 MHz after restart, with both primary transmit words disabled and the Talkaround table absent. The available equipment established codeplug storage. Synthesizer lock, sensitivity and usable reception remain unmeasured.
 
 ## 0.5.0 development milestone
 
@@ -20,7 +19,7 @@
 
 - USB hardware access remains untested under native Windows 10 and Windows 11.
 - Codeplug layouts and write verification for UHF, additional M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
-- Scan list and priority encoding, live count changes, bandwidth, power, busy channel lockout, timer, buttons and signalling. Controlled one-field RSS exports would resolve the remaining ambiguities. Structural edits also require tracing scan membership and references when a record moves.
+- Live channel count changes, scan timing and tone options, and signalling. Original RSS keeps scan-position bits after deletion and prompts for review. Studio instead moves supported scan references with their channels.
 - Empty factory templates need model-specific evidence. Creating new files uses a validated reference template and keeps its calibration.
 - Default VHF entries use 150–174 MHz. Experimental RX follows the RSS 140–184 MHz envelope. Tests reject 96.9 MHz even with bench mode enabled.
 

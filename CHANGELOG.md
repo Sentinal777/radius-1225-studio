@@ -5,7 +5,9 @@
 - Verified the expanded writer on a physical VHF M1225 through independent 640-byte readback.
 - Added a guarded experimental RX mode based on the RSS Shift-key entry range.
 - Corrected alias index decoding and added channel insert, delete, duplicate and ordering operations. Count changes are archive drafts.
-- Added physical same-count reorder verification for the dedicated bench configuration.
+- Added physical same-count reorder verification and preserved scan membership and priority through layout edits.
+- Added bandwidth, high/low power, busy channel lockout, scan membership, priority modes and programmable buttons using controlled XP RSS 4.0 archives.
+- Verified removal of the optional Talkaround table with two receive-only experimental channels on the development radio.
 
 ## 0.5.0
 

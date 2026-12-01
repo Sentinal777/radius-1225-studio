@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from diagnostics import report
-from m1225 import MobileCodeplug, NO_ALIAS
+from m1225 import BUTTON_FUNCTIONS, MobileCodeplug, NO_ALIAS
 import native_read
 import native_write
 from radius_core import Archive, SIZE
@@ -34,6 +34,16 @@ def mobile(data):
     return MobileCodeplug(Archive.load(bytes(data[:SIZE])))
 
 
+def button_name(code):
+    return BUTTON_FUNCTIONS.get(code, f'Code 0x{code:02X}')
+
+
+def priority_mode(settings):
+    if settings.dual:
+        return 'Dual'
+    return 'Off' if settings.priority is None else 'Single'
+
+
 def validated_changes(source, target, *, allow_accessories, experimental_rx=False, allow_reorder=False):
     """Reconstruct target from edited settings and check every resulting byte."""
     old, new = mobile(source), mobile(target)
@@ -43,7 +53,7 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
         if (not allow_reorder or len(set(original_order)) != old.count
                 or NO_ALIAS in original_order or old.count != new.count
                 or set(original_order) != set(new_order)):
-            raise ValueError('Channel structure changes are archive drafts pending scan-reference verification.')
+            raise ValueError('Live layout changes require the same count and unique, assigned alias indexes.')
         for destination, identifier in enumerate(new_order, 1):
             previous = original_order.index(identifier) + 1
             if previous != destination:
@@ -51,6 +61,12 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
             position = old.alias_indices().index(identifier) + 1
             if position != destination:
                 old.move_channel(position, destination)
+    previous_buttons, desired_buttons = old.button_codes(), new.button_codes()
+    for label, before, after in zip('ABC', previous_buttons, desired_buttons):
+        if before != after:
+            descriptions.append(f'Button {label}   {button_name(before)} → {button_name(after)}')
+    if not new.talk_enabled:
+        old.set_buttons(desired_buttons)
     for existing, revised in zip(old.rows(), new.rows()):
         if revised.experimental_rx:
             if not experimental_rx:
@@ -60,19 +76,44 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
             if old.talk_frequency(existing.number) != new.talk_frequency(revised.number):
                 raise ValueError('The original in-band talkaround word must remain unchanged.')
             if existing.rx_hz != revised.rx_hz:
-                descriptions.append(f'Channel {revised.number} · Experimental RX. Primary TX disabled. '
-                                    'Talkaround word remains in band.')
+                talk = 'Talkaround word remains in band' if new.talk_enabled else 'Talkaround disabled'
+                descriptions.append(f'Channel {revised.number} · Experimental RX. Primary TX disabled. {talk}.')
         for field, label in (('alias', 'Alias'), ('rx_hz', 'RX'), ('tx_hz', 'TX'),
-                             ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone')):
+                             ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone'),
+                             ('bandwidth', 'Bandwidth'), ('power', 'Power'),
+                             ('busy_lockout', 'Busy channel lockout')):
             before, after = getattr(existing, field), getattr(revised, field)
             if before != after:
                 if field.endswith('_hz'):
                     before, after = format_frequency(before), format_frequency(after)
+                if field == 'busy_lockout':
+                    before, after = ('On' if value else 'Off' for value in (before, after))
                 descriptions.append(f'Channel {existing.number} · {label}   {before} → {after}')
         old.set_channel(existing.number, alias=revised.alias,
                         rx_hz=revised.rx_hz, tx_hz=revised.tx_hz,
                         rx_tone=revised.rx_tone, tx_tone=revised.tx_tone,
+                        bandwidth=revised.bandwidth, power=revised.power,
+                        busy_lockout=revised.busy_lockout,
                         experimental_rx=experimental_rx)
+    old.set_buttons(desired_buttons)
+    try:
+        previous_scan, desired_scan = old.scan_settings(), new.scan_settings()
+    except ValueError:
+        pass  # Unrecognized scan modes can be preserved byte for byte.
+    else:
+        if previous_scan != desired_scan:
+            for number in sorted(set(previous_scan.members) ^ set(desired_scan.members)):
+                state = 'included' if number in desired_scan.members else 'excluded'
+                descriptions.append(f'Scan list · Channel {number} {state}')
+            if previous_scan.priority != desired_scan.priority:
+                descriptions.append(f'Scan priority   {previous_scan.priority or "None"} → '
+                                    f'{desired_scan.priority or "None"}')
+            if previous_scan.dual != desired_scan.dual:
+                descriptions.append(f'Scan priority mode   {priority_mode(previous_scan)} → '
+                                    f'{priority_mode(desired_scan)}')
+            if previous_scan.button != desired_scan.button:
+                descriptions.append(f'Scan button   {previous_scan.button} → {desired_scan.button}')
+            old.set_scan(desired_scan)
     if allow_accessories:
         prior, desired = accessory_settings(old.data), accessory_settings(new.data)
         for label, before, after in zip(('Pin 8', 'RX audio'), prior, desired):
@@ -108,9 +149,16 @@ def prepare_write(device, edit_baseline, edited, reference, directory, *, experi
                       allow_reorder=allow_reorder)
     # Compare a previous experiment to the RSS reference through its in-band baseline.
     reference_target = mobile(edit_baseline)
+    reference_mobile = mobile(reference)
     for row in reference_target.rows():
         if row.experimental_rx:
-            reference_target.set_channel(row.number, rx_hz=reference_target.talk_frequency(row.number))
+            fallback = reference_target.talk_frequency(row.number)
+            if fallback is None:
+                index = reference_target.alias_indices()[row.number - 1]
+                reference_order = reference_mobile.alias_indices()
+                position = reference_order.index(index) + 1 if index in reference_order else row.number
+                fallback = reference_mobile.channel(position).rx_hz
+            reference_target.set_channel(row.number, rx_hz=fallback)
     validated_changes(reference, reference_target.data, allow_accessories=True, allow_reorder=True)
     if native_write.choose_port(device) != device:
         raise ValueError('Programming cable changed.')

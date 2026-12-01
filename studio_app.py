@@ -12,10 +12,10 @@ from tkinter import filedialog, messagebox, ttk
 
 from channel_csv import export_channels, import_channels
 from diagnostics import report, report_to
-from m1225 import MAX_DRAFT_CHANNELS, MODEL, open_mobile, rss_frequency_entry
+from m1225 import BUTTON_FUNCTIONS, MAX_DRAFT_CHANNELS, MODEL, SCAN_BUTTONS, ScanSettings, open_mobile, rss_frequency_entry
 import native_read
 import native_write
-from programming import accessory_settings, apply_accessories, format_frequency, prepare_write, program
+from programming import accessory_settings, apply_accessories, button_name, format_frequency, prepare_write, program
 from radius_core import Archive, compare_archives, mhz_to_hz
 
 VERSION = '0.6.0'
@@ -51,6 +51,7 @@ class Studio:
         self.archive = self.mobile = self.path = self.save_path = None
         self.layout_issue = ''
         self.saved = b''
+        self.radio_baseline = b''
         self.busy = False
         self.port = None
         self.summary = tk.StringVar(value='Open an RSS archive or read a radio to get started.')
@@ -101,6 +102,7 @@ class Studio:
         self.tabs = ttk.Notebook(body)
         self.tabs.pack(fill='both', expand=True)
         self.make_channel_editor()
+        self.make_radio_settings()
         self.make_accessories()
         self.make_menus()
         ttk.Label(root, textvariable=self.status, style='Status.TLabel',
@@ -120,13 +122,14 @@ class Studio:
             self.channel_actions[label] = button
         table = ttk.Frame(page)
         table.pack(fill='both', expand=True)
-        self.table = ttk.Treeview(table, columns=('location', 'alias', 'rx', 'tx', 'rx_tone', 'tx_tone', 'mode'),
+        self.table = ttk.Treeview(table, columns=('location', 'alias', 'rx', 'tx', 'rx_tone', 'tx_tone', 'bandwidth', 'power', 'mode'),
                                   show='headings', selectmode='browse')
         self.table.tag_configure('alternate', background='#f0f5f9')
         for column, name, width, anchor in (
             ('location', 'Channel', 84, 'center'), ('alias', 'Alias', 160, 'w'),
             ('rx', 'RX (MHz)', 130, 'e'), ('tx', 'TX (MHz)', 130, 'e'),
             ('rx_tone', 'RX tone', 104, 'center'), ('tx_tone', 'TX tone', 104, 'center'),
+            ('bandwidth', 'Bandwidth', 105, 'center'), ('power', 'Power', 65, 'center'),
             ('mode', 'Mode', 105, 'w'),
         ):
             self.table.heading(column, text=name, anchor=anchor)
@@ -165,6 +168,114 @@ class Studio:
         self.experimental_toggle = ttk.Checkbutton(
             editor, text='Experimental RX', variable=self.experimental)
         self.experimental_toggle.grid(row=1, column=5, columnspan=2, sticky='w', pady=(6, 0))
+        options = ttk.Frame(editor)
+        options.grid(row=2, column=0, columnspan=7, sticky='w', pady=(8, 0))
+        self.bandwidth = tk.StringVar()
+        self.power = tk.StringVar()
+        self.busy_lockout = tk.BooleanVar()
+        self.radio_editors = []
+        for label, value, choices in (('Bandwidth', self.bandwidth, ('Wide', 'Narrow')),
+                                      ('Power', self.power, ('High', 'Low'))):
+            ttk.Label(options, text=label).pack(side='left', padx=(0, 6))
+            button = ttk.Combobox(options, textvariable=value, values=choices, width=9, state='readonly')
+            button.pack(side='left', padx=(0, 15))
+            self.radio_editors.append(button)
+        self.lockout_toggle = ttk.Checkbutton(options, text='Busy channel lockout',
+                                             variable=self.busy_lockout)
+        self.lockout_toggle.pack(side='left')
+
+    def make_radio_settings(self):
+        page = ttk.Frame(self.tabs, padding=14)
+        self.tabs.add(page, text='Scan & Buttons')
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(0, weight=1)
+        scan = ttk.LabelFrame(page, text='Scan list', padding=10)
+        scan.grid(row=0, column=0, sticky='nsew', padx=(0, 12))
+        scan.columnconfigure(0, weight=1)
+        scan.rowconfigure(0, weight=1)
+        self.scan_list = tk.Listbox(scan, selectmode='multiple', exportselection=False, height=8)
+        self.scan_list.grid(row=0, column=0, columnspan=2, sticky='nsew')
+        scrollbar = ttk.Scrollbar(scan, command=self.scan_list.yview)
+        scrollbar.grid(row=0, column=2, sticky='ns')
+        self.scan_list.configure(yscrollcommand=scrollbar.set)
+        self.scan_priority = tk.StringVar()
+        ttk.Label(scan, text='Priority channel').grid(row=1, column=0, sticky='w', pady=(8, 0))
+        self.priority_combo = ttk.Combobox(scan, textvariable=self.scan_priority, width=25)
+        self.priority_combo.grid(row=1, column=1, sticky='ew', pady=(8, 0))
+        self.dual_priority = tk.BooleanVar()
+        self.dual_toggle = ttk.Checkbutton(scan, text='Dual priority', variable=self.dual_priority)
+        self.dual_toggle.grid(row=2, column=1, sticky='w', pady=(5, 0))
+        self.scan_button = tk.StringVar()
+        ttk.Label(scan, text='Scan button').grid(row=3, column=0, sticky='w', pady=(6, 0))
+        self.scan_combo = ttk.Combobox(scan, textvariable=self.scan_button, values=SCAN_BUTTONS, width=31)
+        self.scan_combo.grid(row=3, column=1, sticky='ew', pady=(6, 0))
+        self.apply_scan_button = ttk.Button(scan, text='Apply scan settings',
+                                           command=lambda: self.run(self.apply_scan))
+        self.apply_scan_button.grid(row=4, column=1, sticky='e', pady=(8, 0))
+        self.scan_issue = tk.StringVar()
+        ttk.Label(scan, textvariable=self.scan_issue, wraplength=340).grid(row=5, column=0, columnspan=2, sticky='w')
+        buttons = ttk.LabelFrame(page, text='Programmable buttons', padding=10)
+        buttons.grid(row=0, column=1, sticky='new')
+        self.buttons = []
+        for index, letter in enumerate('ABC'):
+            ttk.Label(buttons, text=f'Button {letter}').grid(row=index, column=0, sticky='w', padx=(0, 8), pady=5)
+            combo = ttk.Combobox(buttons, width=20)
+            combo.grid(row=index, column=1, sticky='ew', pady=5)
+            self.buttons.append(combo)
+        self.apply_button_assignments = ttk.Button(buttons, text='Apply button assignments',
+                                                   command=lambda: self.run(self.apply_buttons))
+        self.apply_button_assignments.grid(row=3, column=1, sticky='e', pady=(8, 0))
+
+    def refresh_radio_settings(self):
+        settings = None
+        self.scan_issue.set('')
+        if self.mobile:
+            try:
+                settings = self.mobile.scan_settings()
+            except ValueError as exc:
+                self.scan_issue.set(str(exc))
+        self.scan_list.configure(state='normal')
+        self.scan_list.delete(0, 'end')
+        labels = ['None']
+        if settings is not None:
+            labels.extend(f'{row.number:02d}  {row.alias or mhz(row.rx_hz)}'
+                          for row in self.mobile.rows())
+            self.scan_list.insert('end', *labels[1:])
+            for number in settings.members:
+                self.scan_list.selection_set(number - 1)
+        self.priority_combo.configure(values=labels)
+        self.scan_priority.set(labels[settings.priority or 0] if settings else '')
+        self.dual_priority.set(settings is not None and settings.dual)
+        self.scan_button.set(settings.button if settings else '')
+        enabled = settings is not None and not self.busy
+        for combo in (self.priority_combo, self.scan_combo):
+            combo.configure(state='readonly' if enabled else 'disabled')
+        for widget in (self.scan_list, self.apply_scan_button, self.dual_toggle):
+            widget.configure(state='normal' if enabled else 'disabled')
+        codes = self.mobile.button_codes() if self.mobile else (None,) * 3
+        for combo, code in zip(self.buttons, codes):
+            options = list(BUTTON_FUNCTIONS.values())
+            if code is not None and code not in BUTTON_FUNCTIONS:
+                options.append(button_name(code))
+            combo.configure(values=options, state='readonly' if self.mobile and not self.busy else 'disabled')
+            combo.set(button_name(code) if code is not None else '')
+        self.apply_button_assignments.configure(state='normal' if self.mobile and not self.busy else 'disabled')
+
+    def apply_scan(self):
+        self.require_mobile()
+        members = tuple(index + 1 for index in self.scan_list.curselection())
+        priority = self.priority_combo.current() or None
+        self.mobile.set_scan(ScanSettings(members, priority, self.scan_button.get(), self.dual_priority.get()))
+        self.refresh(self.selected())
+        self.status.set('Scan settings updated in Studio.')
+
+    def apply_buttons(self):
+        self.require_mobile()
+        options = {name: code for code, name in BUTTON_FUNCTIONS.items()}
+        self.mobile.set_buttons(tuple(options.get(combo.get(), original)
+                                      for combo, original in zip(self.buttons, self.mobile.button_codes())))
+        self.refresh(self.selected())
+        self.status.set('Button assignments updated in Studio.')
 
     def make_accessories(self):
         page = ttk.Frame(self.tabs, padding=16)
@@ -238,6 +349,9 @@ class Studio:
         self.inputs['RX tone'].set(channel.rx_tone if channel else '')
         self.inputs['TX tone'].set(channel.tx_tone if channel else '')
         self.rx_only.set(channel is not None and channel.tx_hz is None)
+        self.bandwidth.set(channel.bandwidth if channel else '')
+        self.power.set(channel.power if channel else '')
+        self.busy_lockout.set(channel is not None and channel.busy_lockout)
         self.update_editor()
 
     def focus_cell(self, event):
@@ -261,7 +375,9 @@ class Studio:
         for name, widget in self.entries.items():
             widget.configure(state='normal' if enabled and
                              (name != 'TX (MHz)' or not self.rx_only.get()) else 'disabled')
-        for button in (self.apply_button, self.receive_toggle, self.experimental_toggle):
+        for editor in self.radio_editors:
+            editor.configure(state='readonly' if enabled else 'disabled')
+        for button in (self.apply_button, self.receive_toggle, self.experimental_toggle, self.lockout_toggle):
             button.configure(state='normal' if enabled else 'disabled')
         selected = self.selected()
         count = self.mobile.count if self.mobile else 0
@@ -278,6 +394,7 @@ class Studio:
         if self.mobile:
             for row in self.mobile.rows():
                 values = (row.number, row.alias, mhz(row.rx_hz), mhz(row.tx_hz), row.rx_tone, row.tx_tone,
+                          row.bandwidth, row.power,
                           'Experimental RX' if row.experimental_rx else
                           'Receive only' if row.tx_hz is None else 'RX/TX')
                 self.table.insert('', 'end', iid=str(row.number), values=values,
@@ -301,6 +418,7 @@ class Studio:
         for combo in self.accessory_widgets:
             combo.configure(state='readonly' if self.mobile and not self.busy else 'disabled')
         self.apply_accessory.configure(state='normal' if self.mobile and not self.busy else 'disabled')
+        self.refresh_radio_settings()
         for button, needs_document in self.toolbar.values():
             button.configure(state='normal' if not self.busy and
                              (not needs_document or self.mobile) else 'disabled')
@@ -345,6 +463,7 @@ class Studio:
             experimental_rx=self.experimental.get(),
             tx_hz=None if self.rx_only.get() else mhz_to_hz(self.inputs['TX (MHz)'].get()),
             rx_tone=self.inputs['RX tone'].get(), tx_tone=self.inputs['TX tone'].get(),
+            bandwidth=self.bandwidth.get(), power=self.power.get(), busy_lockout=self.busy_lockout.get(),
         )
         self.refresh(selected)
         self.status.set(f'Channel {selected} updated in Studio.')
@@ -365,6 +484,7 @@ class Studio:
         if new and mobile is None:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
+        self.radio_baseline = archive.baseline
         self.layout_issue = issue
         self.experimental.set(False)
         self.allow_reorder.set(False)
@@ -471,7 +591,9 @@ class Studio:
             if self.mobile and comparison and self.mobile.count == comparison.count:
                 for left, right in zip(self.mobile.rows(), comparison.rows()):
                     for name, label in (('alias', 'Alias'), ('rx_hz', 'RX'), ('tx_hz', 'TX'),
-                                        ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone')):
+                                        ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone'),
+                                        ('bandwidth', 'Bandwidth'), ('power', 'Power'),
+                                        ('busy_lockout', 'Busy channel lockout')):
                         before, after = getattr(left, name), getattr(right, name)
                         if before != after:
                             if name.endswith('_hz'):
@@ -557,7 +679,7 @@ class Studio:
                 return
             reference_path = Path(name)
         reference = native_write.reference_bytes(reference_path)
-        baseline, edited = self.archive.baseline, bytes(self.mobile.data)
+        baseline, edited = self.radio_baseline, bytes(self.mobile.data)
         experimental = self.experimental.get()
         allow_reorder = self.allow_reorder.get()
         if not messagebox.askokcancel('Write preflight',
@@ -570,11 +692,16 @@ class Studio:
                                  experimental_rx=experimental, allow_reorder=allow_reorder)
             if not plan.changes:
                 report('Radio already has the requested configuration.')
-                return False
-            return program(plan, Path.home(), confirm)
+                return None
+            return plan.target if program(plan, Path.home(), confirm) else None
 
-        def done(verified):
-            self.status.set('Complete. All 640 bytes verified.' if verified else 'No radio data written.')
+        def done(verified_target):
+            if verified_target is not None:
+                self.radio_baseline = verified_target
+                self.mobile.data[:len(verified_target)] = verified_target
+                self.status.set('Complete. All 640 bytes verified.')
+            else:
+                self.status.set('No radio data written.')
 
         self.session('Write radio', worker, done)
 
@@ -587,6 +714,7 @@ class Studio:
         for combo in self.accessory_widgets:
             combo.configure(state='disabled')
         self.apply_accessory.configure(state='disabled')
+        self.refresh_radio_settings()
         window = tk.Toplevel(self.root)
         window.title(title)
         window.geometry('760x480')
@@ -656,11 +784,13 @@ class Studio:
                             log_line(change)
                         response.put(self.review_write(window, plan))
                     else:
-                        response.put(messagebox.askokcancel(
+                        messagebox.showinfo(
                             'Independent readback',
-                            'After the radio restarts, select OK to verify every codeplug byte. ''If it has not restarted automatically, power-cycle it first.',
+                            'After the radio restarts, select OK to verify every codeplug byte. '
+                            'If it has not restarted automatically, power-cycle it first.',
                             parent=window,
-                        ))
+                        )
+                        response.put(True)
                 else:
                     progress.stop()
                     self.busy = False

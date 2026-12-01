@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from channel_csv import export_channels, import_channels
-from m1225 import (HEADER, MODEL, MobileCodeplug, decode_frequency, encode_frequency,
+from m1225 import (HEADER, MODEL, SCAN_BUTTONS, MobileCodeplug, ScanSettings, decode_frequency, encode_frequency,
                     rss_frequency_entry, tracking_filter)
 import native_read
 import native_write
@@ -24,7 +24,10 @@ def fixture():
     raw[10:16] = HEADER
     raw[18] = header_crc(raw)
     raw[58:OFF] = bytes(OFF - 58)
-    raw[0x46], raw[0x52], raw[0x56] = 8, 1, 0x80
+    raw[0x42], raw[0x46], raw[0x52], raw[0x56] = 4, 8, 1, 0x80
+    raw[0x3e] = 0x85
+    raw[0x3f], raw[0x41] = 9, 8
+    raw[0x47], raw[0x49], raw[0x4d], raw[0x4e], raw[0x4f] = 0x37, 0x50, 0x3e, 0xff, 1
     raw[0x6b] = -sum(raw[58:0x6b]) & 255
     raw[OFF:OFF + 3] = bytes((0x2f, count, 0))
     for index in range(count):
@@ -42,6 +45,10 @@ def fixture():
         raw[start:start + 3] = bytes.fromhex('89 21 ee')
     talk_crc = talk + 3 * count
     raw[talk_crc] = -sum(raw[talk:talk_crc]) & 255
+    raw[0x5c:0x5e] = (talk_crc + 1).to_bytes(2, 'big')
+    raw[0x67:0x69] = (0x2d80 + alias).to_bytes(2, 'big')
+    raw[0x69:0x6b] = (0x2d80 + talk).to_bytes(2, 'big')
+    raw[0x6b] = -sum(raw[58:0x6b]) & 255
     raw[alias + 2] = -sum(raw[alias:talk]) & 255
     raw[OFF + 2] = -sum(raw[OFF:alias]) & 255
     raw[0x26b:0x280] = b'(C) MOTOROLA INC 1997'
@@ -229,10 +236,11 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(self.document.channel(new).alias, '')
         self.assertEqual(self.document.channel(new).rx_hz, 160_025_000)
         self.assertIsNone(self.document.channel(new).tx_hz)
-        self.assertEqual(self.document.data[:0x6c], original[:0x6c])
+        self.assertEqual(self.document.data[:0x47], original[:0x47])
+        self.assertEqual(self.document.data[0x50:0x5c], original[0x50:0x5c])
         self.assertEqual(self.document.data[0x26b:], original[0x26b:])
         self.assertEqual(MobileCodeplug(Archive.load(self.document.export())).data, self.document.data)
-        with self.assertRaisesRegex(ValueError, 'structure changes'):
+        with self.assertRaisesRegex(ValueError, 'Live layout changes'):
             validated_changes(original, self.document.data, allow_accessories=True)
         self.document.archive.revert()
         self.assertEqual(self.document.count, 19)
@@ -296,8 +304,51 @@ class CodecTests(unittest.TestCase):
         self.assertTrue(validated_changes(original, self.document.data, allow_accessories=True,
                                           allow_reorder=True))
         self.document.delete_channel(9)
-        with self.assertRaisesRegex(ValueError, 'structure changes'):
+        with self.assertRaisesRegex(ValueError, 'Live layout changes'):
             validated_changes(original, self.document.data, allow_accessories=True, allow_reorder=True)
+
+    def test_channel_options_and_scan_are_reconstructed_for_write(self):
+        document = self.document
+        original = bytes(document.data)
+        document.set_channel(1, bandwidth='Narrow', power='Low', busy_lockout=True)
+        record = document.archive.raw_record(1)
+        self.assertEqual(record[11:14], b'\x00\x80\x08')
+        document.set_scan(ScanSettings((2, 7, 19), 7, SCAN_BUTTONS[0]))
+        self.assertEqual(document.scan_settings(), ScanSettings((2, 19), 7, SCAN_BUTTONS[0]))
+        self.assertEqual(document.data[0x4b:0x50], b'\x04\x00\x02\xff\x07')
+        descriptions = validated_changes(original, document.data, allow_accessories=True)
+        self.assertTrue(any('Bandwidth' in line for line in descriptions))
+        self.assertTrue(any('Scan priority' in line for line in descriptions))
+        document.set_scan(ScanSettings((2, 19), None, SCAN_BUTTONS[0]))
+        self.assertEqual((document.data[0x47], document.data[0x4f]), (0xff, 0xff))
+        self.assertTrue(validated_changes(original, document.data, allow_accessories=True))
+
+    def test_scan_membership_and_priority_follow_existing_channels(self):
+        document = self.document
+        document.move_channel(1, 12)
+        self.assertEqual(document.scan_settings(), ScanSettings((1, 2, 3, 4, 5), 12, SCAN_BUTTONS[1]))
+        document.set_channel(6, alias='')
+        document.insert_channel(2, 1)
+        self.assertEqual(document.scan_settings(), ScanSettings((1, 3, 4, 5, 6), 13, SCAN_BUTTONS[1]))
+        document.delete_channel(13)
+        self.assertEqual(document.scan_settings(), ScanSettings((1, 3, 4, 5, 6), None, SCAN_BUTTONS[1]))
+
+    def test_disable_talkaround_then_program_experimental_rx(self):
+        document = self.document
+        document.set_channel(1, tx_hz=None)
+        original = bytes(document.data)
+        document.set_buttons((10, 0, 8))
+        document.set_channel(1, rx_hz=174_025_000, experimental_rx=True)
+        self.assertIsNone(document.talk_frequency(1))
+        self.assertEqual(document.data[0x69:0x6b], b'\x00\x00')
+        self.assertTrue(all(value == 255 for value in document.data[document.talk_start:0x26b]))
+        descriptions = validated_changes(original, document.data, allow_accessories=True, experimental_rx=True)
+        self.assertTrue(any('Talkaround disabled' in line for line in descriptions))
+        with self.assertRaisesRegex(ValueError, 'standard band'):
+            document.set_buttons((9, 0, 8))
+        document.set_channel(1, rx_hz=150_000_000)
+        document.set_buttons((9, 0, 8))
+        self.assertEqual(document.data, original)
 
     def test_experimental_rx_inhibits_out_of_band_tx_and_talkaround(self):
         self.document.set_channel(1, tx_hz=None)

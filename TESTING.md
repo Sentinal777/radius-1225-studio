@@ -10,7 +10,7 @@ python3 verify_rss_samples.py /path/to/RSS/Group3
 python3 verify_research.py --original /path/to/original --samples /path/to/experiments
 ```
 
-The suite covers lossless archive decryption and encryption, checksum rejection, integer synthesizer grids, captured divider vectors, tone setting and polarity, CSV round trips and rollback, byte echo and baud changes, 37-block simulated writes, missing acknowledgments, identity mismatch, pre-write backup and authorization, and failed independent readback. The archive commands validate six genuine training archives and nine controlled codeplug changes. Use the extracted Group3 directory when the installer archive does not contain the training files. Add `--native /path/to/private-backup.bin` to check a live read against the original archive.
+The suite covers lossless archive decryption and encryption, checksum rejection, integer synthesizer grids, captured divider vectors, tones, channel structure, scan remapping, optional Talkaround, CSV round trips and rollback, byte echo and baud changes, 37-block simulated writes, missing acknowledgments, identity mismatch, pre-write backup and authorization, and failed independent readback. The archive commands validate six training archives and nine controlled codeplug changes. Use the extracted Group3 directory when the installer archive does not contain the training files. Add `--rss4-samples /path/to/private-xp-exports` to check the 21 original XP RSS comparisons.
 
 On November 30, 2026, the v0.4 reader physically downloaded 640 bytes from the attached VHF test radio. The new profile decoded all 19 channels. The changes relative to the original matched the expected v0.4 accessory settings. The 0.5.0 expanded writer was initially checked in simulation. The 0.6.0 bench sessions are recorded below.
 
@@ -20,7 +20,7 @@ The v0.5.0 suite also passed under Windows x64 Python in an isolated Wine build 
 
 ## VHF bench results
 
-Five programming sessions on November 30, 2026 received 37 block acknowledgments and then matched all 640 bytes in independent reads after an automatic restart.
+Six programming sessions on November 30, 2026 received 37 block acknowledgments and then matched all 640 bytes in independent reads after an automatic restart.
 
 | Session | Result |
 | --- | --- |
@@ -29,10 +29,13 @@ Five programming sessions on November 30, 2026 received 37 block acknowledgments
 | Experimental RX | 149.975 MHz and 174.025 MHz persisted on already receive-only rows. Both talkaround words remained in band |
 | Two-row reorder | The radio stored the exact reordered blocks. Further analysis of RSS showed the draft had incorrectly reordered the independent alias table |
 | Alias correction | The corrected target restored both alias slots while preserving reordered channel records and both experimental RX values |
+| Scan, channel options and buttons | Channel 1 narrow spacing, low power and busy channel lockout persisted. Scan membership followed the reordered channels. Button A became Local/Distance and the Talkaround table was removed |
 
-The final radio has 174.025 MHz on channel 7 and 149.975 MHz on channel 10. The original factory and accessory regions and all bytes from the copyright marker onward match the starting backup. Test backups and logs are private and live outside Git.
+The final radio has 174.025 MHz on channel 7 and 149.975 MHz on channel 10. Both primary TX words are disabled and the Talkaround pointer is zero. The factory region and all bytes from the copyright marker onward match the starting backup. Test backups and logs are private and live outside Git.
 
 The bench had a programming cable and no antenna or RF test equipment. The tests establish codeplug storage after restart. Receiver VCO lock, sensitivity and usable reception have no measurements at either test frequency. A controlled RF signal and an independent local oscillator or lock measurement are needed to find the actual tuning limits.
+
+Original RSS 4.0 running on Windows XP accepted both test frequencies as shifted number-row input on a receive-only row. Both exports match Studio's full configuration payload when Talkaround is disabled. The earlier Linux physical frequency writes preceded this comparison and recalculated the tracking-filter preset. Studio now keeps the source preset for experimental RX as observed in both original exports.
 
 ## Consolidated hardware tests
 
