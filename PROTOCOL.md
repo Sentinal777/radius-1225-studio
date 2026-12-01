@@ -1,6 +1,6 @@
 # Native M1225 programming protocol
 
-The physically observed combination is the VHF M1225 M43DGC90J2AA and a Prolific PL2303 RIB-less USB cable, VID/PID `067b:2303`. The reader uses 7 data bits, even parity and 2 stop bits. It starts at 1,200 baud and switches to 9,600 baud after the speed command is acknowledged. DTR and RTS transitions delimit stages of the tested exchange.
+The Prolific PL2303 RIB-less USB cable, VID/PID `067b:2303`, has physically verified reads on VHF M43DGC90J2AA and UHF M44DGC95A2AA. Physical writes are verified on the VHF model. The reader uses 7 data bits, even parity and 2 stop bits. It starts at 1,200 baud and switches to 9,600 baud after the speed command is acknowledged. DTR and RTS transitions delimit stages of the tested exchange.
 
 ## Packets
 

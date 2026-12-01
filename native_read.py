@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Experimental M1225 native read test, derived from an observed RSS read.
-No arbitrary memory access or codeplug programming. Tested on one VHF M1225.
-Uses the exact request sequence observed on one VHF M1225.
+"""Read the known M1225 codeplug area using the observed RSS sequence.
+
+Physically verified on a VHF M1225 and a UHF M1225 LS.
 """
 import argparse
 import datetime
@@ -12,7 +12,7 @@ import sys
 import time
 
 from diagnostics import report
-from radius_core import MAX_MOBILE_CHANNELS, OFF, SIZE, channel_crc, header_crc
+from radius_core import MAX_MOBILE_CHANNELS, OFF, SIZE, channel_crc, has_ls_header, header_crc, validate_ls_backup
 
 
 def encode(data):
@@ -102,7 +102,7 @@ def next_session(port):
     lines_on(port)
 
 
-def read_radio(port,probe=False):
+def download_codeplug(port, probe=False):
     # Match observed port setup and control-line sequence.
     lines_off(port)
     time.sleep(0.02)
@@ -140,11 +140,20 @@ def read_radio(port,probe=False):
     lines_on(port)
     report('Stage 5: finish captured programming session')
     expect_ack(port,END)
-    if len(result) != SIZE or result[18] != header_crc(result):
-        raise ValueError('Downloaded data failed length or archive header checksum')
-    if not 1 <= result[OFF + 1] <= MAX_MOBILE_CHANNELS or result[OFF + 2] != channel_crc(result, 15):
-        raise ValueError('Downloaded data failed M1225 channel checksum')
     return bytes(result)
+
+
+def read_radio(port, probe=False):
+    data = download_codeplug(port, probe=probe)
+    if data is None:
+        return None
+    if len(data) != SIZE or data[18] != header_crc(data):
+        raise ValueError('Downloaded data failed length or archive header checksum')
+    if has_ls_header(data):
+        validate_ls_backup(data)
+    elif not 1 <= data[OFF + 1] <= MAX_MOBILE_CHANNELS or data[OFF + 2] != channel_crc(data, 15):
+        raise ValueError('Downloaded data failed M1225 channel checksum')
+    return data
 
 
 def save_data(data, output=None):

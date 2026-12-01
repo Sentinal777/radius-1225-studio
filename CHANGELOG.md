@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1
+
+- Verified native reads on a UHF M1225 LS (M44DGC95A2AA) and added read-only inspection of the captured conventional and LTR frequency tables.
+- Save completed raw radio downloads before interpreting their layout, so unsupported codeplugs can be retained for analysis.
+
 ## 0.8.0
 
 - Added VHF per-channel Local/Distance and DTMF/Phone assignment, plus editors for DTMF settings and phone repertoire entries.

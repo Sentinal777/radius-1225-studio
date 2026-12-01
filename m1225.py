@@ -6,7 +6,8 @@ from datetime import date
 from secrets import randbelow
 from typing import Final
 
-from radius_core import Archive, MAX_MOBILE_CHANNELS, OFF, SIZE, STEPS, channel_crc, crypt_archive, header_crc, mhz_to_hz
+from radius_core import (Archive, LS_ALIAS, LS_LTR_PAIRS, MAX_MOBILE_CHANNELS, OFF, SIZE, STEPS, channel_crc,
+                         crypt_archive, header_crc, mhz_to_hz)
 from m1225_signalling import (DTMF_DEFAULT, DTMF_HEADER, PHONE_DEFAULT, PHONE_SIZE, PHONE_TAG, SYSTEM_SIZE,
                                SYSTEM_TAG, bank_records, decode_dtmf, decode_phone, encode_bank, encode_dtmf,
                                encode_phone)
@@ -835,6 +836,18 @@ def open_mobile(archive):
 
 
 def preview_uhf_mobile(archive):
+    if archive.ls_native:
+        records = [archive.raw_record(1)]
+        records.extend(archive.data[start + 1:start + 8] for start in range(LS_LTR_PAIRS, LS_ALIAS, 8))
+        rows = []
+        for number, record in enumerate(records, 1):
+            rx_hz = decode_frequency(record[1:4], receive=True, uhf=True)
+            tx_hz = decode_frequency(record[4:7], uhf=True)
+            if not 450_000_000 <= rx_hz <= 474_000_000 or (tx_hz is not None and
+                    not 450_000_000 <= tx_hz <= 474_000_000):
+                raise ValueError('M1225 LS frequency is outside the documented band.')
+            rows.append((number, rx_hz, tx_hz))
+        return tuple(rows)
     if (archive.stride != 15 or archive.model not in UHF_TRAINING_HEADERS
             or archive.data[10:16] != UHF_TRAINING_HEADERS[archive.model]):
         return ()

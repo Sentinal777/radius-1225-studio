@@ -1,13 +1,13 @@
 # Radius 1225 Studio
 
-Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. Version 0.8.0 adds Local/Distance, DTMF/Phone and phone repertoire editing. The UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing for 450–470 MHz. UHF programming awaits hardware verification. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
+Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. The UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing for 450–470 MHz. The **M44DGC95A2AA** M1225 LS supports native backup and read-only frequency inspection for the verified layout. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
 
 ## Install on Ubuntu
 
 From the repository directory, install the package with APT. APT resolves Python, Tk and serial dependencies.
 
 ```sh
-sudo apt install ./dist/radius1225-studio_0.8.0_all.deb
+sudo apt install ./dist/radius1225-studio_0.8.1_all.deb
 ```
 
 Launch **Radius 1225 Studio** from the application menu or run `radius1225-studio`. Your account needs access to the USB serial port. On a standard Ubuntu installation you can check this with `id -nG` and `ls -l /dev/ttyUSB0`. If the device belongs to `dialout`, an administrator can add your account to that group. Sign out and back in before using the cable.
@@ -16,7 +16,7 @@ To build the package from source, install `python3-tk` on the build machine and 
 
 ## Windows
 
-Extract `dist/Radius1225Studio-0.8.0-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
+Extract `dist/Radius1225Studio-0.8.1-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
 
 To build from source, use the **Build Studio packages** GitHub Actions workflow or the local PowerShell recipe below on a Windows x64 machine with Python 3.12 and Tcl/Tk. [PyInstaller operating mode](https://www.pyinstaller.org/en/stable/operating-mode.html)
 
@@ -41,7 +41,7 @@ Enable **Experimental RX** to edit an already receive-only row in the 140–184 
 
 ## Read and write
 
-Use the supported VHF model and a PL2303 cable with USB ID `067b:2303`. Close other software using the cable. Select **Read radio**, allow the session to finish, and edit the loaded configuration. Studio saves a private raw backup in your home directory.
+Use a PL2303 cable with USB ID `067b:2303`. Close other software using the cable. Select **Read radio** and allow the session to finish. Studio saves a private raw backup in your home directory before decoding the layout. The verified VHF model opens for editing. The verified M1225 LS layout shows the conventional channel and LTR frequency pairs with Write Radio disabled.
 
 Select **Write radio** to program the loaded edits directly. Studio makes a fresh complete backup, checks the radio's model and serial, and validates every proposed change. Review the list and select **Write to radio**. After restart, Studio independently reads the codeplug and writes a post-write backup. It reports success once all 640 bytes match. A previously saved `.bin` or original RSS archive can also be programmed onto the matching radio when Studio can reconstruct the differences from the fresh configuration.
 

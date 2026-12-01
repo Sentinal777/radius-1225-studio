@@ -26,7 +26,7 @@ from programming import accessory_settings, button_name, format_frequency, prepa
 from radius_core import Archive, compare_archives, mhz_to_hz
 from tone import CTCSS, DCS_WORDS
 
-VERSION = '0.8.0'
+VERSION = '0.8.1'
 TITLE = 'Radius 1225 Studio'
 FILE_TYPES = [('RSS archives and native backups', '*.arc *.450 *.bin'), ('All files', '*')]
 AUDIO_OPTIONS = ('Muted / de-emphasized', 'Unmuted / flat')
@@ -1010,11 +1010,12 @@ class Studio:
                              f'{self.mobile.count} programmed channels')
         elif self.archive:
             for number, receive, transmit in self.uhf_preview:
+                mode = ('Conventional' if number == 1 else 'LTR pair') if self.archive.ls_native else 'Read only'
                 self.table.insert('', 'end', iid=str(number), values=(number, '', mhz(receive), mhz(transmit),
-                                                                      '', '', '', '', 'Read only'))
+                                                                      '', '', '', '', mode))
             band = f'{self.archive.band_hint}   ·   ' if self.archive.band_hint else ''
             self.summary.set(f'{self.path.name}   ·   {self.archive.model or "Unidentified"}   ·   '
-                             f'{band}Read-only archive')
+                             f'{band}Read only')
             if self.layout_issue:
                 self.status.set(self.layout_issue)
         self.refresh_accessories()
@@ -1088,8 +1089,9 @@ class Studio:
         if mobile is None:
             try:
                 preview = preview_uhf_mobile(archive)
-            except ValueError:
-                pass
+            except ValueError as exc:
+                if archive.ls_native:
+                    issue = str(exc)
         if new and mobile is None:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
@@ -1290,13 +1292,17 @@ class Studio:
 
         def worker(confirm):
             with native_write.open_port(device) as port:
-                data = native_read.read_radio(port)
+                data = native_read.download_codeplug(port)
             return native_write.save_unique(Path.home(), 'native-read', data), data
 
         def done(result):
             path, data = result
-            self.open_codeplug(path, data, live=True)
-            self.status.set(f'Read complete. Backup saved to {path.name}.')
+            try:
+                self.open_codeplug(path, data, live=True)
+            except ValueError as exc:
+                raise ValueError(f'{exc} Raw backup saved to {path}.') from exc
+            if not self.layout_issue:
+                self.status.set(f'Read complete. Backup saved to {path.name}.')
 
         self.session('Read radio', worker, done)
 

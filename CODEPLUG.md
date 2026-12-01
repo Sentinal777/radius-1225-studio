@@ -100,6 +100,12 @@ The M44DGC90J2AA and M34DGC90E2AA training files identify their layouts by archi
 
 Both editors use low-side 44.85 MHz RX injection and prescaler 12 for RX and TX. The six controlled M44DGC90J2AA exports confirm the 2.1 MHz reference, including frequencies for which the VHF algorithm chooses a different selector. The UHF TX filter table has 3.6 MHz steps centered on the model's filter bins. The encoder keeps the original RX tracking-filter bits and applies the 12.5 kHz RX spur threshold. Frequency editing is bounded to 450–470 MHz for these profiles.
 
+## UHF M1225 LS layout
+
+The physical M44DGC95A2AA has native signature `0c 01 35 14 16 02` and a 1998 copyright footer. The sampled image has checksum boundaries at `0x13`, `0x3a`, `0x65`, `0x73`, `0x87`, `0xb6` and `0xc7`. Big-endian pointers at `0x58`, `0x5a`, `0x62` and `0x5e` match the extension, conventional, LTR and alias sections respectively, relative to the `0x2d80` codeplug base.
+
+The sampled conventional, LTR and alias headers contain a tag, checksum and count in that order. The conventional tag `0x2f` precedes one 17-byte row. RX and TX words start one and four bytes into the row. The first recorded LTR frequency pair begins at `0x8e`. Each of the five eight-byte entries holds RX and TX words at offsets 2 and 5. Both tables use the existing UHF frequency decoder. The LTR system fields, alias mapping, other LS layouts and write rules require further evidence.
+
 ## Experimental RX and the RSS Shift key
 
 RSS segment 2 routine `0x2c94` translates the US shifted number-row characters to digits. At `0x2d35`, any substitution sets an extension flag. At `0x21c5` through `0x2274`, the range check uses the hardware model's limits plus or minus a 10 MHz extension. The 150–174 MHz model therefore has a 140–184 MHz RSS entry envelope. Both 149.975 MHz and 174.025 MHz were entered and saved in original RSS. With Talkaround disabled, both payloads match Studio byte for byte, including retention of the prior RX tracking-filter preset. Store frequencies on a valid synthesizer grid.

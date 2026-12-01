@@ -1,6 +1,9 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from m1225 import MOBILE_PROFILES, encode_frequency, open_mobile, preview_uhf_mobile
 from radius_core import Archive, compare_archives, channel_crc, header_crc, OFF
 import native_read
 
@@ -16,6 +19,30 @@ def mobile_fixture():
     b[18]=header_crc(b)
     b[OFF+2]=channel_crc(b,15)
     return bytes(b)
+
+
+def ls_fixture():
+    profile = MOBILE_PROFILES[1]
+    data = bytearray(b'\xff' * 640)
+    data[:0xc7] = bytes(0xc7)
+    data[:16] = b'TESTLS0001' + bytes.fromhex('0c 01 35 14 16 02')
+    data[0x26b:] = b'(C) MOTOROLA INC 1998'
+    for offset, pointer in ((0x58, 0x2de5), (0x5a, 0x2df3), (0x5e, 0x2e36), (0x62, 0x2e07)):
+        data[offset:offset + 2] = pointer.to_bytes(2, 'big')
+    data[0x73:0x76] = bytes.fromhex('2f 00 01')
+    data[0x77:0x7a] = encode_frequency(451_025_000, receive=True, profile=profile)
+    data[0x7a:0x7d] = b'\xff' * 3
+    data[0x87], data[0xb6] = 0x55, 0x5e
+    data[0x89], data[0xb8] = 1, 2
+    for index, start in enumerate(range(0x8e, 0xb6, 8)):
+        rx_hz = 462_625_000 + index * 25_000
+        data[start + 2:start + 5] = encode_frequency(rx_hz, receive=True, profile=profile)
+        data[start + 5:start + 8] = encode_frequency(rx_hz + 5_000_000, profile=profile)
+    for start, end, checksum in ((0x3a, 0x65, 0x64), (0x73, 0x87, 0x74), (0x87, 0xb6, 0x88),
+                                 (0xb6, 0xc7, 0xb7)):
+        data[checksum] = -sum(data[start:end]) & 255
+    data[18] = header_crc(data)
+    return bytes(data)
 
 
 class NativeTests(unittest.TestCase):
@@ -43,5 +70,30 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(native_read.packet(native_read.START),bytes.fromhex('04 30 30 32 31 30 30 30 30 30 30 3d 3f'))
         self.assertEqual(native_read.decode(native_read.encode(bytes(range(256)))),bytes(range(256)))
         with self.assertRaises(ValueError): native_read.decode(b'zz')
+
+    def test_ls_readonly_layout(self):
+        data = ls_fixture()
+        with patch('native_read.download_codeplug', return_value=data):
+            self.assertEqual(native_read.read_radio(None), data)
+        archive = Archive.load(data)
+        self.assertEqual(archive.model, 'M44DGC95A2AA')
+        self.assertEqual(archive.count, 1)
+        self.assertEqual(archive.serialize(), data)
+        self.assertIsNone(open_mobile(archive))
+        with self.assertRaises(ValueError):
+            archive.export()
+        rows = preview_uhf_mobile(archive)
+        self.assertEqual(rows[0], (1, 451_025_000, None))
+        self.assertEqual(rows[-1], (6, 462_725_000, 467_725_000))
+
+    def test_ls_rejects_bad_checksum_and_pointer(self):
+        data = bytearray(ls_fixture())
+        data[0x93] ^= 1
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            Archive.load(data)
+        data = bytearray(ls_fixture())
+        data[0x5b] ^= 1
+        with self.assertRaisesRegex(ValueError, 'layout differs'):
+            Archive.load(data)
 
 if __name__=='__main__': unittest.main()

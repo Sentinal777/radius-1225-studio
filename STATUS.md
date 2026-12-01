@@ -1,5 +1,11 @@
 # Radius 1225 Studio status
 
+## 0.8.1
+
+- Two independent Linux reads of the M44DGC95A2AA M1225 LS matched all 640 bytes. The downloaded identity matched the radio label. The LS layout has a separate conventional table, LTR data and alias bank.
+- Studio recognizes the captured LS layout and shows one conventional channel and five LTR frequency pairs. Editing and programming remain disabled while the LS setting encodings and write behavior are being verified.
+- The standard Radius 1225 RSS v4.0 in XP reported “Radio not supported” when reading the LS over the same cable. An LS-specific RSS comparison is pending.
+
 ## 0.8.0
 
 - Original RSS v4.0 opened an encrypted VHF archive created from a native download and re-saved it with all 640 configuration bytes unchanged.

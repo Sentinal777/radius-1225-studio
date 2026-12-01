@@ -8,6 +8,15 @@ import re
 SIZE=640
 OFF=0x6c
 MAX_MOBILE_CHANNELS=24
+LS_MODEL='M44DGC95A2AA'
+LS_HEADER=b'\x0c\x01\x35\x14\x16\x02'
+LS_FOOTER=b'(C) MOTOROLA INC 1998'
+LS_CONVENTIONAL=0x73
+LS_LTR=0x87
+LS_LTR_PAIRS=0x8e
+LS_ALIAS=0xb6
+LS_END=0xc7
+LS_STRIDE=17
 STEPS=(6250,5000,3750,2500)
 PROFILES={'UHF': (128,44850000,400000000,520000000),
           'VHF': (64,-44850000,136000000,174000000)}
@@ -18,6 +27,25 @@ def header_crc(b): return (-sum(b[:18])) & 255
 def channel_crc(b, stride=16):
     n=b[OFF+1]
     return (-(b[OFF]+n+sum(b[OFF+3:OFF+3+stride*n]))) & 255
+
+
+def has_ls_header(data):
+    return len(data) == SIZE and data[10:16] == LS_HEADER and data[16] == 0
+
+
+def validate_ls_backup(data):
+    # These section boundaries describe the captured LS layout with one conventional row.
+    sections = (0x13, 0x3a, 0x65, LS_CONVENTIONAL, LS_LTR, LS_ALIAS, LS_END)
+    pointers = ((0x58, 0x65), (0x5a, LS_CONVENTIONAL), (0x62, LS_LTR), (0x5e, LS_ALIAS))
+    if (data[0x26b:SIZE] != LS_FOOTER
+            or any((data[start], data[start + 2]) != (tag, count) for start, tag, count in (
+                (LS_CONVENTIONAL, 0x2f, 1), (LS_LTR, 0x55, 1), (LS_ALIAS, 0x5e, 2)))
+            or any(int.from_bytes(data[offset:offset + 2], 'big') != 0x2d80 + start
+                   for offset, start in pointers)
+            or any(value != 0xff for value in data[LS_END:0x26b])):
+        raise ValueError('This M1225 LS layout differs from the supported read-only sample.')
+    if any(sum(data[start:end]) & 255 for start, end in zip(sections, sections[1:])):
+        raise ValueError('M1225 LS codeplug section checksum failed.')
 
 def crypt_archive(data, *, encrypt):
     salt = 1
@@ -69,7 +97,9 @@ class Archive:
         i=self.position(ch)
         return bytes(self.data[i:i+self.stride])
     @property
-    def count(self): return self.data[OFF+1]
+    def ls_native(self): return self.native and self.model == LS_MODEL
+    @property
+    def count(self): return 1 if self.ls_native else self.data[OFF+1]
     @classmethod
     def load(cls, raw):
         raw=bytes(raw)
@@ -78,6 +108,9 @@ class Archive:
         if encrypted:
             crypt_archive(b, encrypt=False)
         if b[18]!=header_crc(b): raise ValueError('Header checksum mismatch; unsupported or damaged archive.')
+        if has_ls_header(raw):
+            validate_ls_backup(b)
+            return cls(raw, bytes(b), b, False, LS_STRIDE, LS_MODEL, 'M1225 LS', 'UHF', native=True)
         n=b[OFF+1]
         native=len(raw)==SIZE and not encrypted and bytes(b[0x26b:0x280])==b'(C) MOTOROLA INC 1997'
         model,family,band,description=identify(b)
@@ -95,7 +128,8 @@ class Archive:
                    not native and family=='Unknown' and len(valid)>1,native)
     def position(self,ch):
         if not isinstance(ch,int) or not 1<=ch<=self.count: raise ValueError('Invalid channel number.')
-        return OFF+3+self.stride*(ch-1)
+        start = LS_CONVENTIONAL if self.ls_native else OFF
+        return start+3+self.stride*(ch-1)
     def get(self,ch,band):
         if not self.can_edit: raise ValueError('Mobile/portable frequency fields are not verified; raw records only.')
         p,offset,lo,hi=PROFILES[band]; i=self.position(ch); b=self.data
