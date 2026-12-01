@@ -10,7 +10,8 @@ if ($LASTEXITCODE) { throw 'PyInstaller failed' }
 
 $Stage = Join-Path 'build' "release-$Version"
 New-Item -ItemType Directory -Force $Stage | Out-Null
-Copy-Item 'dist/Radius1225Studio.exe', 'LICENSE', 'README.md' -Destination $Stage
+Copy-Item 'dist/Radius1225Studio.exe', 'LICENSE', 'README.md', 'STATUS.md', 'TESTING.md', `
+    'FEATURE_PARITY.md', 'CODEPLUG.md', 'PROTOCOL.md', 'CHANGELOG.md' -Destination $Stage
 python packaging/windows-licenses.py "$Stage/Third-Party-Licenses"
 if ($LASTEXITCODE) { throw 'Could not gather bundled license notices' }
 git archive --format zip --prefix 'Radius1225Studio-source/' -o "$Stage/Corresponding-Source.zip" HEAD

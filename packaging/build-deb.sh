@@ -20,7 +20,7 @@ install -m 644 packaging/radius1225-studio.desktop "$stage/usr/share/application
 install -m 644 packaging/copyright "$docs/copyright"
 gzip -9n < packaging/changelog > "$docs/changelog.gz"
 gzip -9n < packaging/radius1225-studio.1 > "$stage/usr/share/man/man1/radius1225-studio.1.gz"
-install -m 644 README.md PROTOCOL.md CODEPLUG.md FEATURE_PARITY.md "$docs/"
+install -m 644 README.md PROTOCOL.md CODEPLUG.md FEATURE_PARITY.md STATUS.md TESTING.md "$docs/"
 cat >"$stage/DEBIAN/control" <<CONTROL
 Package: radius1225-studio
 Version: $version
