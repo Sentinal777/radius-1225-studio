@@ -98,6 +98,8 @@ The pointer at `0x63` locates a phone repertoire bank with tag `0x40` and 10-byt
 
 The M44DGC90J2AA and M34DGC90E2AA training files identify their layouts by archive trailer and six-byte payload signature. Both can omit the alias bank entirely. The four-channel model demonstrates the optional Talkaround words following channel records directly when the alias bank is absent.
 
+The physical four-channel M34DGC90E2AA has signature `11 09 31 11 16 01`. The original training file uses `11 09 31 11 16 00`. The physical backup contains three programmed rows and omits both alias and Talkaround tables.
+
 Both editors use low-side 44.85 MHz RX injection and prescaler 12 for RX and TX. The six controlled M44DGC90J2AA exports confirm the 2.1 MHz reference, including frequencies for which the VHF algorithm chooses a different selector. The UHF TX filter table has 3.6 MHz steps centered on the model's filter bins. The encoder keeps the original RX tracking-filter bits and applies the 12.5 kHz RX spur threshold. Frequency editing is bounded to 450–470 MHz for these profiles.
 
 ## UHF M1225 LS layout

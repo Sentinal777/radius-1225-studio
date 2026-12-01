@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.3
+
+- Recognize the native codeplug header from a physical four-channel UHF M34DGC90E2AA for backup inspection and offline editing.
+
 ## 0.8.2
 
 - Open encrypted archives from Motorola 1225 LS RSS v1.2 and export encrypted LS archives from native reads.

@@ -1,5 +1,9 @@
 # Testing Radius 1225 Studio
 
+## 0.8.3 four-channel UHF bench
+
+Studio read and backed up a physical M34DGC90E2AA through the PL2303. The downloaded identity matched the radio label, and Studio decoded three programmed rows in the four-channel profile. The untouched backup round-tripped byte for byte. This was a read-only bench test.
+
 ## 0.8.2 LS archive comparison
 
 Motorola Radius 1225 LS RSS v1.2 in XP accepted an encrypted archive from Studio's native download and re-saved its exact 640-byte payload. The original factory LS archive passes an exact encrypted round trip. The archive suite covers 23 conventional edits. Add `--rss-ls-samples /path/to/private-xp-exports` to reproduce those comparisons. LS live programming remains unverified.
@@ -9,8 +13,6 @@ Motorola Radius 1225 LS RSS v1.2 in XP accepted an encrypted archive from Studio
 The PL2303 cable delivered two complete 640-byte downloads from the M44DGC95A2AA. The backups match byte for byte. Studio matched the layout to the physical model and displayed six frequency rows from the backup. Automated cases cover the LS section checksums and pointers, raw round trip, and read-only dispatch. The bench used read commands only.
 
 Motorola LS RSS compatibility with this cable over XP COM1 remains unverified. Both standard and slow I/O returned “Radio is not active.” The cause of the connection failure is undetermined.
-
-The owner reports that the cable works with their conventional four-channel UHF M1225. Studio’s four-channel archive support has been tested offline. Studio’s physical read and write tests are pending while that unit is unavailable.
 
 ## 0.8.0 archive comparison
 

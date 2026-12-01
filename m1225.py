@@ -54,9 +54,9 @@ NO_ALIAS = ALIAS_INDEX_MASK
 UNSET: Final = object()
 RSS_ARCHIVE_MARKER = b'JKAS01'
 RSS_MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
-UHF_TRAINING_HEADERS = {
-    'M44DGC90J2AA': bytes.fromhex('0c03310e1600'),
-    'M34DGC90E2AA': bytes.fromhex('110931111600'),
+UHF_PROFILE_HEADERS = {
+    'M44DGC90J2AA': (bytes.fromhex('0c03310e1600'),),
+    'M34DGC90E2AA': (bytes.fromhex('110931111600'), bytes.fromhex('110931111601')),
 }
 UHF_BAND = (450_000_000, 470_000_000)
 UHF_FILTER_EDGES = (447_600_000, 451_200_000, 454_800_000, 458_400_000, 462_000_000,
@@ -75,7 +75,7 @@ class MobileProfile:
 VHF_PROFILE = MobileProfile(MODEL, HEADER, BAND)
 MOBILE_PROFILES = (VHF_PROFILE, *(MobileProfile(model, header, UHF_BAND, True,
                                 4 if model == 'M34DGC90E2AA' else 20)
-                                for model, header in UHF_TRAINING_HEADERS.items()))
+                                for model, headers in UHF_PROFILE_HEADERS.items() for header in headers))
 
 
 def mobile_profile(archive):
@@ -853,8 +853,7 @@ def preview_uhf_mobile(archive):
                 raise ValueError('M1225 LS frequency is outside the documented band.')
             rows.append((number, rx_hz, tx_hz))
         return tuple(rows)
-    if (archive.stride != 15 or archive.model not in UHF_TRAINING_HEADERS
-            or archive.data[10:16] != UHF_TRAINING_HEADERS[archive.model]):
+    if archive.stride != 15 or archive.data[10:16] not in UHF_PROFILE_HEADERS.get(archive.model, ()):
         return ()
     rows = []
     for number in range(1, archive.count + 1):

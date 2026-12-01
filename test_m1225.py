@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from channel_csv import export_channels, import_channels
 from m1225 import (HEADER, MODEL, MOBILE_PROFILES, SCAN_BUTTONS, MobileCodeplug, ScanSettings, decode_frequency, encode_frequency,
-                    rss_frequency_entry, tracking_filter)
+                    mobile_profile, rss_frequency_entry, tracking_filter)
 from m1225_accessories import (PinSetting, accessory_mode, package_pins, read_pins, store_pins)
 from m1225_signalling import DTMF_DEFAULT, PhoneEntry, decode_dtmf
 import native_read
@@ -180,6 +180,16 @@ class CodecTests(unittest.TestCase):
             self.assertEqual(encode_frequency(tx, profile=profile), bytes.fromhex(transmit))
         with self.assertRaisesRegex(ValueError, '450–470'):
             encode_frequency(440_000_000, receive=True, experimental_rx=True, profile=profile)
+
+    def test_four_channel_profile_matches_bench_and_training_headers(self):
+        archive = Archive.load(bytes(Archive.load(fixture()).data[:640]))
+        for header in ('110931111600', '110931111601'):
+            archive.data[10:16] = bytes.fromhex(header)
+            profile = mobile_profile(archive)
+            self.assertEqual(profile.model, 'M34DGC90E2AA')
+            self.assertEqual(profile.standard_capacity, 4)
+        archive.data[15] = 2
+        self.assertIsNone(mobile_profile(archive))
 
     def test_signalling_sections_preserve_phone_aliases_through_layout_edits(self):
         doc = self.document

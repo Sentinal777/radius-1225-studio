@@ -1,5 +1,9 @@
 # Radius 1225 Studio status
 
+## 0.8.3
+
+- Native Linux read verified on the conventional UHF M34DGC90E2AA. The four-channel radio has three programmed rows. Studio accepts the bench codeplug signature and preserves all 640 bytes on an untouched round trip. Physical writes remain untested on this model.
+
 ## 0.8.2
 
 - Motorola 1225 LS RSS v1.2 (HVN9001) in XP opened a Studio-generated M44DGC95A2AA archive and re-saved all 640 bytes exactly. Studio also opens the original LS factory archive and preserves its encryption and metadata on re-save.
@@ -45,7 +49,7 @@
 ## Remaining implementation and verification
 
 - USB hardware access remains untested under native Windows 10 and Windows 11.
-- Studio’s conventional four-channel UHF profile has offline archive coverage. Physical read and write tests are pending when the bench unit becomes available.
+- Studio’s conventional four-channel UHF profile has a verified physical read. Physical write validation is pending.
 - Other conventional UHF profiles need hardware verification. Separate profiles and hardware verification remain open for other M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
 - Quik-Call II, Generic and installed option-board settings. Physical verification of 24-channel layouts and new VHF signalling features remains open.
 - Empty factory templates need model-specific evidence. Creating new files uses a validated reference template and keeps its calibration.
