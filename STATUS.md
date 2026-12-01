@@ -4,7 +4,7 @@
 
 - Motorola 1225 LS RSS v1.2 (HVN9001) in XP opened a Studio-generated M44DGC95A2AA archive and re-saved all 640 bytes exactly. Studio also opens the original LS factory archive and preserves its encryption and metadata on re-save.
 - Twenty-three controlled LS conventional edits match original RSS byte for byte. The editor covers frequency, spacing, PL and normal DPL, busy-channel lockout, X-Pand and scan reply in the verified single-conventional-channel layouts.
-- The separate LS RSS reported “Radio is not active” on the guest COM1 connection in both standard and slow I/O modes. Native Linux reads are verified. LS programming, multi-channel editing, LTR and site configuration remain open.
+- Studio verified native Linux reads on the M1225 LS with the PL2303 cable. Compatibility with Motorola LS RSS over XP COM1 remains unverified. The standard and slow I/O attempts both reported “Radio is not active,” and the cause is undetermined. Physical LS programming remains untested. Multi-channel editing, LTR and site configuration remain open.
 
 ## 0.8.1
 
@@ -45,7 +45,8 @@
 ## Remaining implementation and verification
 
 - USB hardware access remains untested under native Windows 10 and Windows 11.
-- Bench read and write verification for UHF. Separate profiles and write verification for other M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
+- Studio’s conventional four-channel UHF profile has offline archive coverage. Physical read and write tests are pending when the bench unit becomes available.
+- Other conventional UHF profiles need hardware verification. Separate profiles and hardware verification remain open for other M1225 capacities, P1225 and R1225. The classic workbench retains archive inspection and its experimental repeater RX export.
 - Quik-Call II, Generic and installed option-board settings. Physical verification of 24-channel layouts and new VHF signalling features remains open.
 - Empty factory templates need model-specific evidence. Creating new files uses a validated reference template and keeps its calibration.
 - Default VHF entries use 150–174 MHz. Experimental RX follows the RSS 140–184 MHz envelope. Tests reject 96.9 MHz even with bench mode enabled.

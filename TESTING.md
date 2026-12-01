@@ -8,6 +8,10 @@ Motorola Radius 1225 LS RSS v1.2 in XP accepted an encrypted archive from Studio
 
 The PL2303 cable delivered two complete 640-byte downloads from the M44DGC95A2AA. The backups match byte for byte. Studio matched the layout to the physical model and displayed six frequency rows from the backup. Automated cases cover the LS section checksums and pointers, raw round trip, and read-only dispatch. The bench used read commands only.
 
+Motorola LS RSS compatibility with this cable over XP COM1 remains unverified. Both standard and slow I/O returned “Radio is not active.” The cause of the connection failure is undetermined.
+
+The owner reports that the cable works with their conventional four-channel UHF M1225. Studio’s four-channel archive support has been tested offline. Studio’s physical read and write tests are pending while that unit is unavailable.
+
 ## 0.8.0 archive comparison
 
 Original RSS v4.0 in Windows XP loaded Studio's encrypted VHF export and re-saved the same 640-byte programming payload. Ten controlled VHF edits cover Local/Distance, DTMF, a mode's phone assignment, and repertoire editing. Five UHF frequency trials and one UHF alias/display trial also match all 640 bytes. Both UHF training archives and the VHF archive containing a Generic system pass exact encrypted round trips.
