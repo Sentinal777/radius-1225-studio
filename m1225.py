@@ -2,9 +2,11 @@
 """Codec for the named-channel M43DGC90J2AA codeplug layout."""
 
 from dataclasses import dataclass
+from datetime import date
+from secrets import randbelow
 from typing import Final
 
-from radius_core import Archive, OFF, STEPS, channel_crc, header_crc, mhz_to_hz
+from radius_core import Archive, OFF, SIZE, STEPS, channel_crc, crypt_archive, header_crc, mhz_to_hz
 from tone import decode_tone, set_tone
 
 MODEL = 'M43DGC90J2AA'
@@ -43,6 +45,8 @@ MAX_DRAFT_CHANNELS = 24
 ALIAS_INDEX_MASK = 0x3f
 NO_ALIAS = ALIAS_INDEX_MASK
 UNSET: Final = object()
+RSS_ARCHIVE_MARKER = b'JKAS01'
+RSS_MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
 
 
 def in_band(hz):
@@ -557,6 +561,20 @@ class MobileCodeplug:
     def export(self):
         self.validate()
         return self.archive.serialize()
+
+    def export_rss(self):
+        if self.archive.encrypted:
+            return self.export()
+        self.validate()
+        today = date.today()
+        stamp = f'{RSS_MONTHS[today.month - 1]} {today.day:02d} {today.year:04d}'
+        metadata = RSS_ARCHIVE_MARKER + MODEL.encode('ascii') + stamp.encode('ascii')
+        metadata += b'Radius 1225 Studio'
+        result = bytearray(self.data[:SIZE] + metadata.ljust(60, b'\x00'))
+        result[16] = randbelow(255) + 1
+        result[18] = header_crc(result)
+        crypt_archive(result, encrypt=True)
+        return bytes(result)
 
 
 def open_mobile(archive):

@@ -52,6 +52,7 @@ class Studio:
         self.layout_issue = ''
         self.saved = b''
         self.radio_baseline = b''
+        self.live_session = False
         self.busy = False
         self.port = None
         self.summary = tk.StringVar(value='Open an RSS archive or read a radio to get started.')
@@ -302,6 +303,7 @@ class Studio:
             ('New from template…', self.new_from_template, ''),
             ('Open…', self.open_file, 'Ctrl+O'), ('Save', self.save_file, 'Ctrl+S'),
             ('Save As…', self.save_as, 'Ctrl+Shift+S'),
+            ('Export Motorola RSS archive…', self.export_rss, ''),
             ('Import channel CSV…', self.import_csv, ''), ('Export channel CSV…', self.export_csv, ''),
             ('Revert to last save', self.revert, ''), ('Quit', self.close, ''),
         ):
@@ -476,7 +478,10 @@ class Studio:
         self.status.set('Accessory settings updated in Studio.')
 
     def open_path(self, path, *, new=False):
-        archive = Archive.load(path.read_bytes())
+        self.open_codeplug(path, path.read_bytes(), new=new)
+
+    def open_codeplug(self, path, data, *, new=False, live=False):
+        archive = Archive.load(data)
         try:
             mobile, issue = open_mobile(archive), ''
         except ValueError as exc:
@@ -485,6 +490,7 @@ class Studio:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
         self.radio_baseline = archive.baseline
+        self.live_session = live
         self.layout_issue = issue
         self.experimental.set(False)
         self.allow_reorder.set(False)
@@ -525,11 +531,28 @@ class Studio:
     def save_to(self, path):
         if path == self.path or (path.exists() and path.samefile(self.path)):
             raise ValueError('Choose a new path to preserve the source codeplug.')
+        if self.archive.native != (path.suffix.lower() == '.bin'):
+            raise ValueError('Use .bin for native backups and .arc or .450 for encrypted archives.')
         atomic_save(path, self.mobile.export())
         self.saved = bytes(self.archive.data)
         self.save_path = path
         self.refresh(self.selected())
         self.status.set(f'Saved {path.name}')
+
+    def export_rss(self):
+        self.require_mobile()
+        name = filedialog.asksaveasfilename(parent=self.root, defaultextension='.450',
+                                            filetypes=[('Motorola mobile archive', '*.450')],
+                                            initialfile=f'{self.path.stem[:8]}.450')
+        if not name:
+            return
+        path = Path(name).resolve()
+        if path.suffix.lower() != '.450':
+            raise ValueError('Use the .450 Motorola mobile archive extension.')
+        if path in (self.path, self.save_path) or (path.exists() and path.samefile(self.path)):
+            raise ValueError('Choose a new path to preserve the source codeplug.')
+        atomic_save(path, self.mobile.export_rss())
+        self.status.set(f'Exported encrypted Motorola archive {path.name}.')
 
     def revert(self):
         if self.archive and self.dirty() and self.discard_ok():
@@ -660,10 +683,11 @@ class Studio:
         def worker(confirm):
             with native_write.open_port(device) as port:
                 data = native_read.read_radio(port)
-            return native_write.save_unique(Path.home(), 'native-read', data)
+            return native_write.save_unique(Path.home(), 'native-read', data), data
 
-        def done(path):
-            self.open_path(path)
+        def done(result):
+            path, data = result
+            self.open_codeplug(path, data, live=True)
             self.status.set(f'Read complete. Backup saved to {path.name}.')
 
         self.session('Read radio', worker, done)
@@ -671,24 +695,13 @@ class Studio:
     def write_radio(self):
         self.require_mobile()
         device = native_write.choose_port(self.port)
-        reference_path = self.path
-        if self.archive.native or not self.archive.encrypted:
-            name = filedialog.askopenfilename(parent=self.root, filetypes=FILE_TYPES,
-                                              title='Choose the original encrypted RSS archive')
-            if not name:
-                return
-            reference_path = Path(name)
-        reference = native_write.reference_bytes(reference_path)
         baseline, edited = self.radio_baseline, bytes(self.mobile.data)
         experimental = self.experimental.get()
         allow_reorder = self.allow_reorder.get()
-        if not messagebox.askokcancel('Write preflight',
-                                      f'Power-cycle the radio on {device}. Studio will read it, back it up, '
-                                      'and show the changes for your approval.', parent=self.root):
-            return
+        live_session = self.live_session
 
         def worker(confirm):
-            plan = prepare_write(device, baseline, edited, reference, Path.home(),
+            plan = prepare_write(device, baseline, edited, Path.home(), require_current=live_session,
                                  experimental_rx=experimental, allow_reorder=allow_reorder)
             if not plan.changes:
                 report('Radio already has the requested configuration.')
@@ -698,6 +711,7 @@ class Studio:
         def done(verified_target):
             if verified_target is not None:
                 self.radio_baseline = verified_target
+                self.live_session = True
                 self.mobile.data[:len(verified_target)] = verified_target
                 self.status.set('Complete. All 640 bytes verified.')
             else:

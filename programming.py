@@ -69,7 +69,7 @@ def validated_changes(source, target, *, allow_accessories, experimental_rx=Fals
         old.set_buttons(desired_buttons)
     for existing, revised in zip(old.rows(), new.rows()):
         if revised.experimental_rx:
-            if not experimental_rx:
+            if existing.rx_hz != revised.rx_hz and not experimental_rx:
                 raise ValueError('Experimental RX requires an explicit bench-mode write.')
             if existing.tx_hz is not None:
                 raise ValueError('An experimental frequency requires an existing receive-only channel.')
@@ -140,45 +140,26 @@ class WritePlan:
     allow_reorder: bool = False
 
 
-def prepare_write(device, edit_baseline, edited, reference, directory, *, experimental_rx=False,
-                  allow_reorder=False):
-    """Read the active radio once, back it up, and validate the reviewed target."""
-    edit_baseline, edited, reference = (bytes(value[:SIZE]) for value in
-                                        (edit_baseline, edited, reference))
+def prepare_write(device, edit_baseline, edited, directory, *, require_current=False,
+                  experimental_rx=False, allow_reorder=False):
+    """Validate in-memory edits and reconcile the candidate with a fresh radio read."""
+    edit_baseline, edited = (bytes(value[:SIZE]) for value in (edit_baseline, edited))
     validated_changes(edit_baseline, edited, allow_accessories=True, experimental_rx=experimental_rx,
                       allow_reorder=allow_reorder)
-    # Compare a previous experiment to the RSS reference through its in-band baseline.
-    reference_target = mobile(edit_baseline)
-    reference_mobile = mobile(reference)
-    for row in reference_target.rows():
-        if row.experimental_rx:
-            fallback = reference_target.talk_frequency(row.number)
-            if fallback is None:
-                index = reference_target.alias_indices()[row.number - 1]
-                reference_order = reference_mobile.alias_indices()
-                position = reference_order.index(index) + 1 if index in reference_order else row.number
-                fallback = reference_mobile.channel(position).rx_hz
-            reference_target.set_channel(row.number, rx_hz=fallback)
-    validated_changes(reference, reference_target.data, allow_accessories=True, allow_reorder=True)
     if native_write.choose_port(device) != device:
         raise ValueError('Programming cable changed.')
     with native_write.open_port(device) as port:
         before = native_read.read_radio(port)
     backup = native_write.save_unique(directory, 'pre-write', before)
-    live_accessories = native_write.ALLOWED
-    if any(old != live for index, (old, live) in enumerate(zip(edit_baseline, before))
-           if index not in live_accessories):
-        raise ValueError('Connected radio configuration differs from the editing baseline. Read it again before editing.')
-    # Start with fresh hardware bytes, including accessory settings left untouched in Studio.
-    target = bytearray(edited)
-    base_settings = accessory_settings(edit_baseline)
-    requested = accessory_settings(edited)
-    actual = accessory_settings(before)
-    apply_accessories(target, *(live if base == update else update
-                                for base, update, live in zip(base_settings, requested, actual)))
-    changes = validated_changes(before, target, allow_accessories=True, experimental_rx=experimental_rx,
+    mobile(before)
+    if before[:10] != edit_baseline[:10]:
+        raise ValueError('The connected radio serial number differs from this codeplug.')
+    if require_current and before != edit_baseline:
+        raise ValueError('The radio changed since the session began. Read it again before editing.')
+    # For a saved codeplug, only the differences that the live codec can reproduce are accepted.
+    changes = validated_changes(before, edited, allow_accessories=True, experimental_rx=experimental_rx,
                                 allow_reorder=allow_reorder)
-    return WritePlan(device, before, bytes(target), changes, backup, experimental_rx, allow_reorder)
+    return WritePlan(device, before, edited, changes, backup, experimental_rx, allow_reorder)
 
 
 def program(plan, directory, confirm):
@@ -197,8 +178,7 @@ def program(plan, directory, confirm):
     with native_write.open_port(plan.device) as port:
         native_write.send_write_session(port, plan.before,
                                         list(native_write.block_requests(plan.target)))
-    if not confirm('verify', plan):
-        raise RuntimeError('Programming acknowledgments received. Independent readback is pending.')
+    confirm('verify', plan)
     if native_write.choose_port(plan.device) != plan.device:
         raise ValueError('Programming cable changed before verification.')
     with native_write.open_port(plan.device) as port:

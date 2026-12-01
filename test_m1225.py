@@ -133,6 +133,18 @@ class CodecTests(unittest.TestCase):
         self.assertNotEqual(parsed.archive.raw[10:640], parsed.data[10:640])
         self.assertEqual(parsed.channel(2), self.document.channel(2))
 
+    def test_native_can_export_an_encrypted_rss_archive(self):
+        native = MobileCodeplug(Archive.load(bytes(self.document.data[:640])))
+        native.set_channel(1, alias='RSS COPY')
+        output = native.export_rss()
+        parsed = Archive.load(output)
+        self.assertEqual(len(output), 700)
+        self.assertNotEqual(output[:640], native.export())
+        self.assertTrue(parsed.encrypted)
+        self.assertEqual(parsed.model, MODEL)
+        self.assertEqual(parsed.data[:640], native.data)
+        self.assertEqual(parsed.serialize(), output)
+
     def test_real_divider_vectors(self):
         for hz, receive, talk in (
             (150_000_000, '82 11 d5', '89 21 ee'),
@@ -400,7 +412,7 @@ class ProgrammingTests(unittest.TestCase):
         self.path = Path(directory.name)
 
     def simulated_plan(self):
-        return prepare_write('SIM', self.before, self.target, self.before, self.path)
+        return prepare_write('SIM', self.before, self.target, self.path, require_current=True)
 
     def actions(self, responses):
         return patch.multiple('programming.native_write',
@@ -439,6 +451,37 @@ class ProgrammingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'readback differs'):
                 program(plan, self.path, lambda phase, plan: True)
             send.assert_called_once()
+
+    def test_reopened_native_file_is_programmable_without_rss(self):
+        path = self.path / 'configuration.bin'
+        path.write_bytes(self.target)
+        opened = MobileCodeplug(Archive.load(path.read_bytes()))
+        self.assertTrue(opened.archive.native)
+        self.assertEqual(opened.export(), self.target)
+        writes, reads = self.actions([self.before, self.target])
+        with writes, reads, patch('programming.native_write.send_write_session'):
+            plan = prepare_write('SIM', opened.archive.baseline, opened.data, self.path)
+            self.assertTrue(program(plan, self.path, lambda phase, plan: phase == 'write'))
+        self.assertEqual(plan.before, self.before)
+        self.assertEqual(plan.target, self.target)
+
+    def test_native_session_rejects_stale_data_and_other_radio(self):
+        other = bytearray(self.before)
+        other[:10] = b'TESTCODE02'
+        other[18] = header_crc(other)
+        for data, message in ((self.target, 'changed since'), (bytes(other), 'serial number')):
+            with self.subTest(message=message):
+                writes, reads = self.actions([data])
+                with writes, reads, self.assertRaisesRegex(ValueError, message):
+                    self.simulated_plan()
+        self.assertEqual(len(list(self.path.glob('*pre-write*'))), 2)
+
+    def test_reopened_file_cannot_overwrite_factory_bytes(self):
+        changed = bytearray(self.target)
+        changed[0x13], changed[0x14] = 1, 255
+        writes, reads = self.actions([self.before])
+        with writes, reads, self.assertRaisesRegex(ValueError, 'outside verified settings'):
+            prepare_write('SIM', changed, changed, self.path)
 
     def test_byte_replay_and_abort_after_missing_ack(self):
         commands = list(native_write.block_requests(self.target))
