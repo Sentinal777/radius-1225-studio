@@ -12,13 +12,13 @@ from tkinter import filedialog, messagebox, ttk
 
 from channel_csv import export_channels, import_channels
 from diagnostics import report, report_to
-from m1225 import MODEL, open_mobile
+from m1225 import MAX_DRAFT_CHANNELS, MODEL, open_mobile, rss_frequency_entry
 import native_read
 import native_write
 from programming import accessory_settings, apply_accessories, format_frequency, prepare_write, program
 from radius_core import Archive, compare_archives, mhz_to_hz
 
-VERSION = '0.5.0'
+VERSION = '0.6.0'
 TITLE = 'Radius 1225 Studio'
 FILE_TYPES = [('RSS archives and native backups', '*.arc *.450 *.bin'), ('All files', '*')]
 COS_OPTIONS = {
@@ -110,6 +110,14 @@ class Studio:
     def make_channel_editor(self):
         page = ttk.Frame(self.tabs, padding=10)
         self.tabs.add(page, text='Channels')
+        actions = ttk.Frame(page)
+        actions.pack(fill='x', pady=(0, 8))
+        self.channel_actions = {}
+        for label in ('Insert below', 'Duplicate', 'Delete', 'Move up', 'Move down'):
+            button = ttk.Button(actions, text=label,
+                                command=lambda name=label: self.run(lambda: self.change_rows(name)))
+            button.pack(side='left', padx=(0, 5))
+            self.channel_actions[label] = button
         table = ttk.Frame(page)
         table.pack(fill='both', expand=True)
         self.table = ttk.Treeview(table, columns=('location', 'alias', 'rx', 'tx', 'rx_tone', 'tx_tone', 'mode'),
@@ -144,6 +152,8 @@ class Studio:
             self.entries[field] = entry
             editor.columnconfigure(column, weight=1)
         self.rx_only = tk.BooleanVar()
+        self.experimental = tk.BooleanVar()
+        self.allow_reorder = tk.BooleanVar()
         self.receive_toggle = ttk.Checkbutton(editor, text='Receive only', variable=self.rx_only,
                                               command=self.update_editor)
         self.receive_toggle.grid(row=0, column=5, sticky='s', padx=(0, 8))
@@ -151,7 +161,10 @@ class Studio:
                                        command=lambda: self.run(self.apply_row))
         self.apply_button.grid(row=0, column=6, sticky='s')
         ttk.Label(editor, text='Tones accept None, CTCSS in Hz, or DCS such as D023N or D023I.').grid(
-            row=1, column=0, columnspan=7, sticky='w', pady=(6, 0))
+            row=1, column=0, columnspan=5, sticky='w', pady=(6, 0))
+        self.experimental_toggle = ttk.Checkbutton(
+            editor, text='Experimental RX', variable=self.experimental)
+        self.experimental_toggle.grid(row=1, column=5, columnspan=2, sticky='w', pady=(6, 0))
 
     def make_accessories(self):
         page = ttk.Frame(self.tabs, padding=16)
@@ -190,6 +203,7 @@ class Studio:
             ('Select serial port…', self.select_port), ('Classic archive workbench', self.classic),
         ):
             tools.add_command(label=name, command=lambda fn=handler: self.run(fn))
+        tools.add_checkbutton(label='Bench mode for channel reordering', variable=self.allow_reorder)
         bar.add_cascade(label='Tools', menu=tools)
         self.root.configure(menu=bar)
         for key, handler in (('<Control-o>', self.open_file), ('<Control-s>', self.save_file),
@@ -247,14 +261,24 @@ class Studio:
         for name, widget in self.entries.items():
             widget.configure(state='normal' if enabled and
                              (name != 'TX (MHz)' or not self.rx_only.get()) else 'disabled')
-        for button in (self.apply_button, self.receive_toggle):
+        for button in (self.apply_button, self.receive_toggle, self.experimental_toggle):
             button.configure(state='normal' if enabled else 'disabled')
+        selected = self.selected()
+        count = self.mobile.count if self.mobile else 0
+        available = {
+            'Insert below': count < MAX_DRAFT_CHANNELS, 'Duplicate': count < MAX_DRAFT_CHANNELS,
+            'Delete': count > 1, 'Move up': selected is not None and selected > 1,
+            'Move down': selected is not None and selected < count,
+        }
+        for label, button in self.channel_actions.items():
+            button.configure(state='normal' if enabled and available[label] else 'disabled')
 
     def refresh(self, selected=None):
         self.table.delete(*self.table.get_children())
         if self.mobile:
             for row in self.mobile.rows():
                 values = (row.number, row.alias, mhz(row.rx_hz), mhz(row.tx_hz), row.rx_tone, row.tx_tone,
+                          'Experimental RX' if row.experimental_rx else
                           'Receive only' if row.tx_hz is None else 'RX/TX')
                 self.table.insert('', 'end', iid=str(row.number), values=values,
                                   tags=('alternate',) if row.number % 2 == 0 else ())
@@ -290,14 +314,35 @@ class Studio:
         if not self.mobile:
             raise ValueError('Open a supported M1225 codeplug first.')
 
+    def change_rows(self, action):
+        self.require_mobile()
+        number = self.selected()
+        if number is None:
+            return
+        if action == 'Insert below':
+            selected = self.mobile.insert_channel(number + 1, number)
+        elif action == 'Duplicate':
+            selected = self.mobile.duplicate_channel(number)
+        elif action == 'Delete':
+            selected = self.mobile.delete_channel(number)
+        else:
+            selected = self.mobile.move_channel(number, number - 1 if action == 'Move up' else number + 1)
+        self.refresh(selected)
+        self.status.set('Channel layout updated. Count changes can be saved as archive drafts.')
+
     def apply_row(self):
         self.require_mobile()
         selected = self.selected()
         if selected is None:
             return
+        entered = self.inputs['RX (MHz)'].get()
+        if any(character in '!@#$%^&*()' for character in entered):
+            receive, _ = rss_frequency_entry(entered)
+        else:
+            receive = mhz_to_hz(entered)
         self.mobile.set_channel(
-            selected, alias=self.inputs['Alias'].get(),
-            rx_hz=mhz_to_hz(self.inputs['RX (MHz)'].get()),
+            selected, alias=self.inputs['Alias'].get(), rx_hz=receive,
+            experimental_rx=self.experimental.get(),
             tx_hz=None if self.rx_only.get() else mhz_to_hz(self.inputs['TX (MHz)'].get()),
             rx_tone=self.inputs['RX tone'].get(), tx_tone=self.inputs['TX tone'].get(),
         )
@@ -321,6 +366,8 @@ class Studio:
             raise ValueError('Choose a supported M1225 codeplug as the template.')
         self.archive, self.mobile, self.path = archive, mobile, path
         self.layout_issue = issue
+        self.experimental.set(False)
+        self.allow_reorder.set(False)
         self.save_path = None
         self.saved = b'' if new else bytes(archive.data)
         self.status.set('New editable copy created from template.' if new else 'Codeplug opened.')
@@ -511,13 +558,16 @@ class Studio:
             reference_path = Path(name)
         reference = native_write.reference_bytes(reference_path)
         baseline, edited = self.archive.baseline, bytes(self.mobile.data)
+        experimental = self.experimental.get()
+        allow_reorder = self.allow_reorder.get()
         if not messagebox.askokcancel('Write preflight',
                                       f'Power-cycle the radio on {device}. Studio will read it, back it up, '
                                       'and show the changes for your approval.', parent=self.root):
             return
 
         def worker(confirm):
-            plan = prepare_write(device, baseline, edited, reference, Path.home())
+            plan = prepare_write(device, baseline, edited, reference, Path.home(),
+                                 experimental_rx=experimental, allow_reorder=allow_reorder)
             if not plan.changes:
                 report('Radio already has the requested configuration.')
                 return False
@@ -608,7 +658,7 @@ class Studio:
                     else:
                         response.put(messagebox.askokcancel(
                             'Independent readback',
-                            'Power-cycle the same radio, then select OK to verify every codeplug byte.',
+                            'After the radio restarts, select OK to verify every codeplug byte. ''If it has not restarted automatically, power-cycle it first.',
                             parent=window,
                         ))
                 else:
@@ -650,7 +700,7 @@ class Studio:
         changes.pack(side='left', fill='both', expand=True)
         changes.insert('end', '\n'.join(plan.changes))
         changes.configure(state='disabled')
-        ttk.Label(frame, text='Power-cycle the same radio after reviewing these settings.').pack(
+        ttk.Label(frame, text='Confirm the same radio has restarted after the pre-write read.').pack(
             anchor='w', pady=(10, 8))
         footer = ttk.Frame(frame)
         footer.pack(fill='x')

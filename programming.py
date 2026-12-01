@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from diagnostics import report
-from m1225 import MobileCodeplug
+from m1225 import MobileCodeplug, NO_ALIAS
 import native_read
 import native_write
 from radius_core import Archive, SIZE
@@ -34,13 +34,34 @@ def mobile(data):
     return MobileCodeplug(Archive.load(bytes(data[:SIZE])))
 
 
-def validated_changes(source, target, *, allow_accessories):
+def validated_changes(source, target, *, allow_accessories, experimental_rx=False, allow_reorder=False):
     """Reconstruct target from edited settings and check every resulting byte."""
     old, new = mobile(source), mobile(target)
-    if old.count != new.count:
-        raise ValueError('Channel count changed. This writer requires the same supported layout.')
     descriptions = []
+    original_order, new_order = old.alias_indices(), new.alias_indices()
+    if original_order != new_order:
+        if (not allow_reorder or len(set(original_order)) != old.count
+                or NO_ALIAS in original_order or old.count != new.count
+                or set(original_order) != set(new_order)):
+            raise ValueError('Channel structure changes are archive drafts pending scan-reference verification.')
+        for destination, identifier in enumerate(new_order, 1):
+            previous = original_order.index(identifier) + 1
+            if previous != destination:
+                descriptions.append(f'Channel {previous} moves to {destination}.')
+            position = old.alias_indices().index(identifier) + 1
+            if position != destination:
+                old.move_channel(position, destination)
     for existing, revised in zip(old.rows(), new.rows()):
+        if revised.experimental_rx:
+            if not experimental_rx:
+                raise ValueError('Experimental RX requires an explicit bench-mode write.')
+            if existing.tx_hz is not None:
+                raise ValueError('An experimental frequency requires an existing receive-only channel.')
+            if old.talk_frequency(existing.number) != new.talk_frequency(revised.number):
+                raise ValueError('The original in-band talkaround word must remain unchanged.')
+            if existing.rx_hz != revised.rx_hz:
+                descriptions.append(f'Channel {revised.number} · Experimental RX. Primary TX disabled. '
+                                    'Talkaround word remains in band.')
         for field, label in (('alias', 'Alias'), ('rx_hz', 'RX'), ('tx_hz', 'TX'),
                              ('rx_tone', 'RX tone'), ('tx_tone', 'TX tone')):
             before, after = getattr(existing, field), getattr(revised, field)
@@ -50,7 +71,8 @@ def validated_changes(source, target, *, allow_accessories):
                 descriptions.append(f'Channel {existing.number} · {label}   {before} → {after}')
         old.set_channel(existing.number, alias=revised.alias,
                         rx_hz=revised.rx_hz, tx_hz=revised.tx_hz,
-                        rx_tone=revised.rx_tone, tx_tone=revised.tx_tone)
+                        rx_tone=revised.rx_tone, tx_tone=revised.tx_tone,
+                        experimental_rx=experimental_rx)
     if allow_accessories:
         prior, desired = accessory_settings(old.data), accessory_settings(new.data)
         for label, before, after in zip(('Pin 8', 'RX audio'), prior, desired):
@@ -73,15 +95,23 @@ class WritePlan:
     target: bytes
     changes: tuple[str, ...]
     backup: Path
+    experimental_rx: bool = False
+    allow_reorder: bool = False
 
 
-def prepare_write(device, edit_baseline, edited, reference, directory):
+def prepare_write(device, edit_baseline, edited, reference, directory, *, experimental_rx=False,
+                  allow_reorder=False):
     """Read the active radio once, back it up, and validate the reviewed target."""
     edit_baseline, edited, reference = (bytes(value[:SIZE]) for value in
                                         (edit_baseline, edited, reference))
-    validated_changes(edit_baseline, edited, allow_accessories=True)
-    # A verified RSS model and a working radio must share identity and calibration.
-    validated_changes(reference, edit_baseline, allow_accessories=True)
+    validated_changes(edit_baseline, edited, allow_accessories=True, experimental_rx=experimental_rx,
+                      allow_reorder=allow_reorder)
+    # Compare a previous experiment to the RSS reference through its in-band baseline.
+    reference_target = mobile(edit_baseline)
+    for row in reference_target.rows():
+        if row.experimental_rx:
+            reference_target.set_channel(row.number, rx_hz=reference_target.talk_frequency(row.number))
+    validated_changes(reference, reference_target.data, allow_accessories=True, allow_reorder=True)
     if native_write.choose_port(device) != device:
         raise ValueError('Programming cable changed.')
     with native_write.open_port(device) as port:
@@ -98,13 +128,15 @@ def prepare_write(device, edit_baseline, edited, reference, directory):
     actual = accessory_settings(before)
     apply_accessories(target, *(live if base == update else update
                                 for base, update, live in zip(base_settings, requested, actual)))
-    changes = validated_changes(before, target, allow_accessories=True)
-    return WritePlan(device, before, bytes(target), changes, backup)
+    changes = validated_changes(before, target, allow_accessories=True, experimental_rx=experimental_rx,
+                                allow_reorder=allow_reorder)
+    return WritePlan(device, before, bytes(target), changes, backup, experimental_rx, allow_reorder)
 
 
 def program(plan, directory, confirm):
     """Write an explicitly authorized plan and verify a fresh full read."""
-    changes = validated_changes(plan.before, plan.target, allow_accessories=True)
+    changes = validated_changes(plan.before, plan.target, allow_accessories=True,
+                                experimental_rx=plan.experimental_rx, allow_reorder=plan.allow_reorder)
     if not changes or changes != plan.changes:
         raise ValueError('The reviewed write plan changed or is empty.')
     if plan.backup.read_bytes() != plan.before:

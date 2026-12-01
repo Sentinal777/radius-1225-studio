@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from channel_csv import export_channels, import_channels
-from m1225 import HEADER, MODEL, MobileCodeplug, decode_frequency, encode_frequency
+from m1225 import (HEADER, MODEL, MobileCodeplug, decode_frequency, encode_frequency,
+                    rss_frequency_entry, tracking_filter)
 import native_read
 import native_write
 from programming import prepare_write, program, validated_changes
@@ -203,6 +204,125 @@ class CodecTests(unittest.TestCase):
         self.assertEqual(self.document.archive.raw_record(1)[11], 0x8b)
         self.document.set_channel(1, rx_tone='None')
         self.assertEqual(self.document.archive.raw_record(1)[11], 0x83)
+
+    def test_structure_repackages_all_three_sections(self):
+        original = bytes(self.document.data)
+        ids = self.document.alias_indices()
+        self.document.set_channel(2, alias='SECOND', rx_hz=160_025_000, tx_hz=160_000_000)
+        stored = self.document._stored_channels()
+        self.document.move_channel(2, 5)
+        self.assertEqual(self.document._stored_channels()[4], stored[1])
+        self.assertEqual(self.document.alias_indices()[4], ids[1])
+        self.document.delete_channel(3)
+        self.assertEqual(self.document.count, 18)
+        new = self.document.duplicate_channel(4)
+        self.assertEqual(self.document.count, 19)
+        self.assertEqual(self.document.channel(new).alias, 'SECOND')
+        self.assertEqual(self.document.channel(new).rx_hz, 160_025_000)
+        self.assertEqual(self.document.channel(new).tx_hz, 160_000_000)
+        self.assertEqual(self.document.alias_indices()[new - 1], self.document.alias_indices()[new - 2])
+        extra = self.document.duplicate_channel(new)
+        self.assertEqual((self.document.count, self.document.alias_count), (20, 18))
+        self.document.delete_channel(extra)
+        self.document.delete_channel(new)
+        new = self.document.insert_channel(3, 4)
+        self.assertEqual(self.document.channel(new).alias, '')
+        self.assertEqual(self.document.channel(new).rx_hz, 160_025_000)
+        self.assertIsNone(self.document.channel(new).tx_hz)
+        self.assertEqual(self.document.data[:0x6c], original[:0x6c])
+        self.assertEqual(self.document.data[0x26b:], original[0x26b:])
+        self.assertEqual(MobileCodeplug(Archive.load(self.document.export())).data, self.document.data)
+        with self.assertRaisesRegex(ValueError, 'structure changes'):
+            validated_changes(original, self.document.data, allow_accessories=True)
+        self.document.archive.revert()
+        self.assertEqual(self.document.count, 19)
+        self.assertEqual(self.document.data, original)
+
+    def test_draft_space_depends_on_alias_count(self):
+        document = self.document
+        document.set_channel(1, alias='')
+        document.insert_channel(20, 2)
+        self.assertEqual((document.count, document.alias_count), (20, 18))
+        self.assertEqual(document.channel(1).alias, '')
+        self.assertEqual(document.channel(2).alias, 'TEST 02')
+        self.assertEqual(document.channel(20).alias, '')
+        with self.assertRaisesRegex(ValueError, 'available codeplug space'):
+            document.duplicate_channel(2)
+        for number in range(3, 12):
+            document.set_channel(number, alias='')
+        for _ in range(4):
+            document.duplicate_channel(document.count)
+        self.assertEqual(document.count, 24)
+        self.assertTrue(all(not row.alias for row in document.rows()[-5:]))
+        self.assertEqual(MobileCodeplug(Archive.load(document.export())).count, 24)
+
+    def test_alias_binding_follows_packed_index_and_copy_on_write(self):
+        document = self.document
+        document.set_channel(2, alias='SECOND')
+        before = document._aliases()
+        document.move_channel(2, 5)
+        self.assertEqual(document.channel(5).alias, 'SECOND')
+        self.assertEqual(document._aliases(), before)
+        document.set_channel(5, alias='RENAMED')
+        self.assertEqual(document._aliases()[1], b'RENAMED ')
+        document.delete_channel(3)
+        duplicate = document.duplicate_channel(4)
+        self.assertEqual(document.channel(duplicate).alias, 'RENAMED')
+        document.set_channel(duplicate, alias='COPY')
+        self.assertEqual(document.channel(4).alias, 'RENAMED')
+        self.assertEqual(document.channel(duplicate).alias, 'COPY')
+
+    def test_rss_shift_and_extended_filter_edges(self):
+        self.assertEqual(rss_frequency_entry('!$(.(&%'), (149_975_000, True))
+        self.assertEqual(rss_frequency_entry('!49.975'), (149_975_000, True))
+        self.assertEqual(rss_frequency_entry('!&$.)@%'), (174_025_000, True))
+        self.assertEqual(rss_frequency_entry('150.025'), (150_025_000, False))
+        for text in ('149.975', '(&.^', '184.001', '!#(.((&'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                rss_frequency_entry(text)
+        self.assertEqual(tracking_filter(140_000_000), 0)
+        self.assertEqual(tracking_filter(184_000_000), 0)
+        self.assertEqual(tracking_filter(183_997_500), 7)
+        for hz in (140_000_000, 149_975_000, 174_025_000, 183_997_500, 184_000_000):
+            word = encode_frequency(hz, receive=True, experimental_rx=True)
+            self.assertEqual(decode_frequency(word, receive=True), hz)
+            if hz not in range(150_000_000, 174_000_001):
+                with self.assertRaises(ValueError):
+                    encode_frequency(hz, experimental_rx=True)
+
+    def test_reordering_requires_exact_ids_and_explicit_bench_mode(self):
+        original = bytes(self.document.data)
+        self.document.move_channel(2, 9)
+        self.assertTrue(validated_changes(original, self.document.data, allow_accessories=True,
+                                          allow_reorder=True))
+        self.document.delete_channel(9)
+        with self.assertRaisesRegex(ValueError, 'structure changes'):
+            validated_changes(original, self.document.data, allow_accessories=True, allow_reorder=True)
+
+    def test_experimental_rx_inhibits_out_of_band_tx_and_talkaround(self):
+        self.document.set_channel(1, tx_hz=None)
+        baseline = bytes(self.document.data)
+        for settings in ({'rx_hz': 149_975_000}, {'rx_hz': 96_900_000, 'experimental_rx': True},
+                         {'rx_hz': 149_975_000, 'tx_hz': 150_025_000, 'experimental_rx': True}):
+            with self.assertRaises(ValueError):
+                self.document.set_channel(1, **settings)
+        self.assertEqual(self.document.data, baseline)
+        with self.assertRaisesRegex(ValueError, 'existing receive-only'):
+            self.document.set_channel(2, rx_hz=174_025_000, tx_hz=None, experimental_rx=True)
+        before_talk = self.document.talk_frequency(1)
+        self.document.set_channel(1, rx_hz=149_975_000, experimental_rx=True)
+        target = bytes(self.document.data)
+        self.assertEqual(self.document.talk_frequency(1), before_talk)
+        self.assertEqual(self.document.archive.raw_record(1)[4:7], b'\xff' * 3)
+        with self.assertRaisesRegex(ValueError, 'bench-mode'):
+            validated_changes(baseline, target, allow_accessories=True)
+        self.assertEqual(len(validated_changes(baseline, target, allow_accessories=True,
+                                               experimental_rx=True)), 2)
+        with self.assertRaises(ValueError):
+            self.document.set_channel(1, tx_hz=150_025_000, experimental_rx=True)
+        self.document.set_channel(1, rx_hz=150_000_000)
+        self.assertEqual(self.document.data, baseline)
+        self.assertTrue(validated_changes(target, baseline, allow_accessories=True))
 
     def test_unsupported_layout_and_preserved_fields(self):
         original = bytes(self.document.data[:640])

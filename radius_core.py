@@ -82,7 +82,7 @@ class Archive:
         model,family,band,description=identify(b)
         valid=[k for k in (15,16) if n>=1 and OFF+3+k*n<=SIZE and b[OFF+2]==channel_crc(b,k)]
         if native:
-            if not 1<=n<=20: raise ValueError('Unsupported native codeplug record count.')
+            if not 1<=n<=24: raise ValueError('Unsupported native codeplug record count.')
             stride=15
         elif family in ('M1225','P1225'): stride=15
         elif family=='R1225': stride=16

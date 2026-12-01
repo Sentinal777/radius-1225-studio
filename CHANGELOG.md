@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Verified the expanded writer on a physical VHF M1225 through independent 640-byte readback.
+- Added a guarded experimental RX mode based on the RSS Shift-key entry range.
+- Corrected alias index decoding and added channel insert, delete, duplicate and ordering operations. Count changes are archive drafts.
+- Added physical same-count reorder verification for the dedicated bench configuration.
+
 ## 0.5.0
 
 - Added the named-channel VHF M1225 codec, including RX and TX dividers, talkaround, aliases, PL and DPL.
