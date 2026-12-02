@@ -1,5 +1,10 @@
 # Radius 1225 Studio status
 
+## M1225 LS alias bench
+
+- The first physical LS write changed one existing conventional display alias. Original LS RSS accepted the target archive, and its write sequence was captured on an isolated simulated radio.
+- The physical bench recorded 37 acknowledgements and an independent exact 640-byte readback. Factory bytes, channel frequencies and LTR programming matched the fresh backup. General LS programming through Studio remains open.
+
 ## 0.8.3
 
 - Native Linux read verified on the conventional UHF M34DGC90E2AA. The four-channel radio has three programmed rows. Studio accepts the bench codeplug signature and preserves all 640 bytes on an untouched round trip. Physical writes remain untested on this model.

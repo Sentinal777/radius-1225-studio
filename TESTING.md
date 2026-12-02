@@ -1,5 +1,9 @@
 # Testing Radius 1225 Studio
 
+## M1225 LS physical alias write
+
+On December 1, 2026, a native bench procedure changed the conventional channel 1 alias to `LSTEST` on an M44DGC95A2AA. The original LS RSS re-saved the target unchanged and wrote it successfully to an isolated serial simulator. The native procedure checked a fresh backup and then replayed that sequence on the physical radio. All 37 blocks and the closing command were acknowledged. A separate read verified all 640 target bytes. The six changed bytes were five alias characters and the alias bank checksum. This tested the alias-only procedure. General LS programming through Studio remains unverified.
+
 ## 0.8.3 four-channel UHF bench
 
 Studio read and backed up a physical M34DGC90E2AA through the PL2303. The downloaded identity matched the radio label, and Studio decoded three programmed rows in the four-channel profile. The untouched backup round-tripped byte for byte. This was a read-only bench test.
