@@ -1,6 +1,25 @@
 # Radius 1225 Studio
 
-Radius 1225 Studio is a native codeplug editor and programmer for the VHF Motorola M1225 model **M43DGC90J2AA**. The UHF **M44DGC90J2AA** and **M34DGC90E2AA** have offline channel editing for 450–470 MHz. The **M44DGC95A2AA** M1225 LS supports native backup, offline conventional channel editing and encrypted LS archive export on the verified layout. See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md).
+Radius 1225 Studio is an open-source desktop app for backing up, editing, and programming Motorola Radius 1225 radios on Linux and Windows. It opens original Motorola Radio Service Software (RSS) archives and native codeplug backups. The editor covers channels, tones, scan lists, button assignments, accessories, and selected signalling settings on supported models.
+
+## Goal
+
+Build a practical replacement for Motorola RSS. The project aims to preserve existing codeplugs, cover the everyday programming features of the 1225 family, and verify each model on real hardware. Studio makes a fresh backup before programming a supported radio and reads it back independently after restart. It preserves factory calibration and unknown fields.
+
+## Current status
+
+The latest tagged build is **v0.8.3**. Hardware support varies by model.
+
+| Radio | Verified support |
+| --- | --- |
+| **VHF M1225 M43DGC90J2AA** | Native reads, editing, and writes with exact readback. Bench-tested changes include channel settings, insertion and deletion, scan lists, buttons, and accessories. |
+| **UHF M1225 M34DGC90E2AA** | Native read and backup verified on the four-channel radio. Offline channel editing is available. Physical writes are pending. |
+| **UHF M1225 M44DGC90J2AA** | Offline channel editing verified against original RSS archives. Hardware programming is pending. |
+| **UHF M1225 LS M44DGC95A2AA** | Native read and backup, offline conventional channel editing, and LS archive export verified. A separate bench procedure changed one display alias and verified exact readback. General LS writes through Studio and LTR editing remain open. |
+
+Ubuntu and Windows x64 packages are available to build. Native Windows USB programming still needs bench validation. CM300 is early research. Motorola CPS opened a modified factory sample for the bench model, and the first hardware read is pending.
+
+See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md) for the full model and feature breakdown.
 
 ## Install on Ubuntu
 
