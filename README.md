@@ -17,16 +17,16 @@ The latest tagged build is **v0.8.3**. Hardware support varies by model.
 | **UHF M1225 M44DGC90J2AA** | Offline channel editing verified against original RSS archives. Hardware programming is pending. |
 | **UHF M1225 LS M44DGC95A2AA** | Native read and backup, offline conventional channel editing, and LS archive export verified. A separate bench procedure changed one display alias and verified exact readback. General LS writes through Studio and LTR editing remain open. |
 
-Ubuntu and Windows x64 packages are available to build. Native Windows USB programming still needs bench validation. CM300 is early research. Motorola CPS opened a modified factory sample for the bench model, and the first hardware read is pending.
+The v0.8.3 release includes Ubuntu and Windows x64 packages. Native Windows USB programming still needs bench validation. CM300 is early research. Motorola CPS opened a modified factory sample for the bench model, and the first hardware read is pending. [Download v0.8.3](https://github.com/Sentinal777/radius-1225-studio/releases/tag/v0.8.3)
 
 See the [RSS feature inventory](FEATURE_PARITY.md) and [verification status](STATUS.md) for the full model and feature breakdown.
 
 ## Install on Ubuntu
 
-From the repository directory, install the package with APT. APT resolves Python, Tk and serial dependencies.
+Download the Ubuntu package from the release and run this command in the download directory. APT resolves the Python, Tk and serial dependencies.
 
 ```sh
-sudo apt install ./dist/radius1225-studio_0.8.3_all.deb
+sudo apt install ./radius1225-studio_0.8.3_all.deb
 ```
 
 Launch **Radius 1225 Studio** from the application menu or run `radius1225-studio`. Your account needs access to the USB serial port. On a standard Ubuntu installation you can check this with `id -nG` and `ls -l /dev/ttyUSB0`. If the device belongs to `dialout`, an administrator can add your account to that group. Sign out and back in before using the cable.
@@ -35,7 +35,7 @@ To build the package from source, install `python3-tk` on the build machine and 
 
 ## Windows
 
-Extract `dist/Radius1225Studio-0.8.3-windows.zip` and run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
+Download and extract `Radius1225Studio-0.8.3-windows.zip` from the release, then run `Radius1225Studio.exe` on Windows x64. The executable bundles Python, Tk and pyserial. The system still needs a working driver for the USB programming cable.
 
 To build from source, use the **Build Studio packages** GitHub Actions workflow or the local PowerShell recipe below on a Windows x64 machine with Python 3.12 and Tcl/Tk. [PyInstaller operating mode](https://www.pyinstaller.org/en/stable/operating-mode.html)
 
