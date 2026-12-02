@@ -27,7 +27,7 @@ from programming import accessory_settings, button_name, format_frequency, prepa
 from radius_core import Archive, compare_archives, mhz_to_hz
 from tone import CTCSS, DCS_WORDS
 
-VERSION = '0.8.3'
+VERSION = '0.8.4'
 TITLE = 'Radius 1225 Studio'
 FILE_TYPES = [('RSS archives and native backups', '*.arc *.450 *.bin'), ('All files', '*')]
 AUDIO_OPTIONS = ('Muted / de-emphasized', 'Unmuted / flat')

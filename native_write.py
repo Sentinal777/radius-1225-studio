@@ -5,11 +5,12 @@ Derived from an observed successful RSS v4.0 write and independent native readba
 Requires the original RSS archive for the tested VHF model; no arbitrary writes.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import datetime
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 from radius_core import Archive
 import native_read as nr
@@ -125,14 +126,21 @@ def send_write_session(port, before, requests):
     report('All write acknowledgments received; readback still required.')
 
 
-def save_unique(directory,label,data):
-    stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
-    p=directory/f'M1225-{label}-{stamp}.bin'
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0), 0o600)
-    with os.fdopen(fd, 'wb') as f:
-        f.write(data); f.flush(); os.fsync(f.fileno())
-    report(f'Saved {label}: {p}')
-    return p
+def save_unique(directory, label, data):
+    stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    fd, name = tempfile.mkstemp(prefix=f'M1225-{label}-{stamp}-', suffix='.bin', dir=directory)
+    path = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as backup:
+            backup.write(data)
+            backup.flush()
+            os.fsync(backup.fileno())
+    except BaseException:
+        with suppress(OSError):
+            path.unlink()
+        raise
+    report(f'Saved {label}: {path}')
+    return path
 
 
 def choose_port(device=None):

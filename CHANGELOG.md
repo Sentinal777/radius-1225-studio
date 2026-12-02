@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.4
+
+- Give programming backups unique filenames even when multiple operations share the same system clock timestamp.
+
 ## 0.8.3
 
 - Recognize the native codeplug header from a physical four-channel UHF M34DGC90E2AA for backup inspection and offline editing.

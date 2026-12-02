@@ -1,3 +1,5 @@
+from datetime import datetime as DateTime
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from radius_core import header_crc, channel_crc
@@ -12,6 +14,15 @@ def sample():
     return bytes(b)
 
 class WriterTests(unittest.TestCase):
+    def test_backups_saved_at_the_same_timestamp_are_distinct(self):
+        with TemporaryDirectory() as directory, patch('native_write.datetime') as clock:
+            clock.datetime.now.return_value = DateTime(2026, 12, 1, 18, 0)
+            original = save_unique(Path(directory), 'pre-write', b'original')
+            retry = save_unique(Path(directory), 'pre-write', b'retry')
+            self.assertNotEqual(original, retry)
+            self.assertEqual(original.read_bytes(), b'original')
+            self.assertEqual(retry.read_bytes(), b'retry')
+
     def test_change_mask(self):
         a=sample();b=make_target(a,a,'pl','keep')
         self.assertEqual({i for i,(x,y) in enumerate(zip(a,b)) if x!=y},{0x52,0x56,0x6b})

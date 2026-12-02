@@ -1,3 +1,9 @@
+radius1225-studio (0.8.4) unstable; urgency=medium
+
+  * Keep programming backups distinct when operations share a timestamp.
+
+ -- Radius 1225 Studio <studio@localhost>  Tue, 01 Dec 2026 18:43:00 -0600
+
 radius1225-studio (0.8.3) unstable; urgency=medium
 
   * Recognize the native header of the verified four-channel UHF M1225.
